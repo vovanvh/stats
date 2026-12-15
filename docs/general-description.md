@@ -122,7 +122,7 @@ Both containers communicate through a Docker network (`devnetwork`).
 - `DEBUG`: Debug mode flag
 
 #### ClickHouse Database Settings
-- `CLICKHOUSE_HOST`: Database host (default: "v_clickhouse")
+- `CLICKHOUSE_HOST`: Database host (default: "v_clickhouse_new")
 - `CLICKHOUSE_PORT`: Database port (default: 8123)
 - `CLICKHOUSE_USERNAME`: Database username
 - `CLICKHOUSE_PASSWORD`: Database password
@@ -362,7 +362,7 @@ non-zero on a mismatch (`<table>: sorting key '<actual>' differs from ddl '<expe
 `appUsageMinute` is keyed `(externalId, languageId, minuteTs)`. One-off migration for any environment created before
 VBM-244's fix (old key `(externalId, minuteTs)`, no writers yet, so nothing is lost):
 ```bash
-docker exec v_clickhouse clickhouse-client -q "DROP TABLE default.appUsageMinute"
+docker exec v_clickhouse_new clickhouse-client -q "DROP TABLE default.appUsageMinute"
 docker exec krys-stats python scripts/apply_ddl.py
 ```
 `DateTime` columns (`minuteTs`, `ts`) must be sent to `POST /stats/` as unix epoch seconds; an ISO string fails the insert.
@@ -672,7 +672,7 @@ Return JSON response
 - Port 8000
 
 **Database**:
-- ClickHouse host: `v_clickhouse`
+- ClickHouse host: `v_clickhouse_new`
 - Non-secure connection
 - Default database
 

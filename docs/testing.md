@@ -11,7 +11,7 @@ The dev image may lack the dev dependencies; install them first.
 # Unit suites (stubbed ClickHouse client)
 docker exec krys-stats sh -c 'pip install -q -r requirements-dev.txt && python -m pytest -q tests'
 
-# Unit + integration against the dev ClickHouse (v_clickhouse on devnetwork)
+# Unit + integration against the dev ClickHouse (v_clickhouse_new on devnetwork)
 docker exec krys-stats sh -c 'STATS_IT=1 python -m pytest -q tests'
 ```
 
