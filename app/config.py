@@ -10,7 +10,7 @@ class Settings(BaseSettings):
     DEBUG: bool = os.getenv("DEBUG", False)
 
     # ClickHouse settings
-    CLICKHOUSE_HOST: str = os.getenv("CLICKHOUSE_HOST", "v_clickhouse")
+    CLICKHOUSE_HOST: str = os.getenv("CLICKHOUSE_HOST", "v_clickhouse_new")
     CLICKHOUSE_PORT: int = os.getenv("CLICKHOUSE_PORT", 8123)
     CLICKHOUSE_USERNAME: Optional[str] = os.getenv("CLICKHOUSE_USERNAME", "root")
     CLICKHOUSE_PASSWORD: Optional[str] = os.getenv("CLICKHOUSE_PASSWORD", "")
