@@ -9,13 +9,6 @@ steps:
     when:
       branch: main
       event: [push, manual]
-      path:
-        exclude:
-          - 'docs/**'
-          - '**.md'
-          - '**.txt'
-          - '.gitignore'
-          - '.woodpecker.yml'
 
   - name: deploy
     image: alpine
@@ -40,10 +33,3 @@ steps:
     when:
       branch: main
       event: [push, manual]
-      path:
-        exclude:
-          - 'docs/**'
-          - '**.md'
-          - '**.txt'
-          - '.gitignore'
-          - '.woodpecker.yml'
