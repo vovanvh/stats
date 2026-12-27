@@ -5,7 +5,7 @@ Runs only with STATS_IT=1; creates the database `stats_test`, applies ddl/ throu
 scripts/apply_ddl.py and drops the database afterwards.
 """
 import os
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import pytest
 
@@ -13,9 +13,12 @@ from app.database import get_clickhouse_client
 from app.services import activity_summary as svc
 from app.services.activity_summary import (
     APP_USAGE_MINUTE_TABLE,
+    DEFAULT_DAILY_GOAL_MINUTES,
     DEFAULT_TIME_ZONE,
     LEARNING_ACTIVITY_TABLE,
+    MIN_DAILY_ACTIONS,
     WEEK_LENGTH_DAYS,
+    DailyGoal,
     build_summary,
 )
 from scripts.apply_ddl import apply_ddl, creates_table, list_ddl_files
@@ -38,6 +41,7 @@ NO_LEVEL = ""
 NEW_ACTIVITY_TYPES = ["quiz", "mistake-practice", "grammar-exercise"]
 MINUTE_COLUMNS = ["externalId", "languageId", "minuteTs", "platform", "appVersion"]
 EXPECTED_TABLES = {"vocabularySR", "LikeDislikeStats", APP_USAGE_MINUTE_TABLE, LEARNING_ACTIVITY_TABLE}
+SECONDS_PER_MINUTE = 60
 APP_USAGE_MINUTE_KEY = "externalId, languageId, minuteTs"
 
 
@@ -70,10 +74,16 @@ def add_activity(client, external_id, rows):
     client.insert(LEARNING_ACTIVITY_TABLE, data, ACTIVITY_COLUMNS)
 
 
-def add_minutes(client, external_id, rows):
+def add_minutes(client, external_id, rows, platform="ios"):
     """Insert (languageId, minuteTs) app-usage minutes for one user."""
-    data = [[external_id, lang, ts, "ios", "1.0.0"] for lang, ts in rows]
+    data = [[external_id, lang, ts, platform, "1.0.0"] for lang, ts in rows]
     client.insert(APP_USAGE_MINUTE_TABLE, data, MINUTE_COLUMNS)
+
+
+def practise(client, external_id, language_id, ts, result=NOT_GRADED, minutes=DEFAULT_DAILY_GOAL_MINUTES):
+    """Add a session from `ts` on: MIN_DAILY_ACTIONS actions and `minutes` distinct minutes."""
+    add_activity(client, external_id, [(language_id, ts, result)] * MIN_DAILY_ACTIONS)
+    add_minutes(client, external_id, [(language_id, ts + i * SECONDS_PER_MINUTE) for i in range(minutes)])
 
 
 def merge_minutes(client):
@@ -101,24 +111,21 @@ def test_ddl_creates_all_tables(client):
 def test_dst_spring_and_local_00_30(client):
     user = 101
     # 2026-03-29: Berlin switches CET -> CEST; both 00:30-local rows are the previous UTC day
-    add_activity(client, user, [
-        (LANG, utc("2026-03-28 10:00"), CORRECT),
-        (LANG, utc("2026-03-28 23:30"), CORRECT),
-        (LANG, utc("2026-03-29 22:30"), WRONG),
-    ])
-    add_minutes(client, user, [(LANG, utc("2026-03-29 22:30")), (LANG, utc("2026-03-29 22:31"))])
+    practise(client, user, LANG, utc("2026-03-28 10:00"), CORRECT)
+    practise(client, user, LANG, utc("2026-03-28 23:30"), CORRECT)
+    practise(client, user, LANG, utc("2026-03-29 22:30"), WRONG)
 
     summary = build_summary(client, user, LANG, BERLIN, "monday", utc("2026-03-30 10:00"))
 
     assert active_dates(summary) == ["2026-03-28", "2026-03-29", "2026-03-30"]
     assert summary["currentStreak"] == 3
     assert summary["activeToday"] is True
-    assert summary["minutesToday"] == 2
+    assert summary["minutesToday"] == DEFAULT_DAILY_GOAL_MINUTES
     assert summary["last7Days"][0]["date"] == "2026-03-24"
     assert len(summary["last7Days"]) == WEEK_LENGTH_DAYS
     # Week starts Monday 2026-03-30: only the WRONG answer is in this week
     assert summary["accuracy"] == 0.0
-    assert summary["minutesThisWeek"] == 2
+    assert summary["minutesThisWeek"] == DEFAULT_DAILY_GOAL_MINUTES
 
 
 def test_same_rows_in_utc_land_on_utc_days(client):
@@ -134,10 +141,8 @@ def test_same_rows_in_utc_land_on_utc_days(client):
 def test_dst_autumn(client):
     user = 102
     # 2026-10-25: Berlin switches CEST -> CET; 00:30 local is 22:30 UTC before, 23:30 UTC after
-    add_activity(client, user, [
-        (LANG, utc("2026-10-24 22:30"), CORRECT),
-        (LANG, utc("2026-10-25 23:30"), CORRECT),
-    ])
+    practise(client, user, LANG, utc("2026-10-24 22:30"), CORRECT)
+    practise(client, user, LANG, utc("2026-10-25 23:30"), CORRECT)
 
     summary = build_summary(client, user, LANG, BERLIN, "monday", utc("2026-10-26 12:00"))
 
@@ -161,6 +166,44 @@ def test_duplicate_minutes_count_once(client):
     assert merged["minutesToday"] == 2
 
 
+def test_minute_from_three_platforms_counts_once(client):
+    user = 107
+    minute = utc("2026-05-10 08:15")
+    # The learner answers the bot with the phone and the desktop open in the same minute
+    for platform in ("telegram", "ios", "web"):
+        add_minutes(client, user, [(LANG, minute)], platform)
+    now = utc("2026-05-10 12:00")
+    assert build_summary(client, user, LANG, BERLIN, "monday", now)["minutesToday"] == 1
+
+    # Still one minute once the merge collapsed the rows
+    merge_minutes(client)
+    assert build_summary(client, user, LANG, BERLIN, "monday", now)["minutesToday"] == 1
+
+
+def test_goal_change_keeps_earlier_days(client):
+    user = 108
+    # 12 minutes on three local days; the goal is raised to 20 on the last one
+    for day in ("2026-05-08", "2026-05-09", "2026-05-10"):
+        practise(client, user, LANG, utc(f"{day} 08:00"), minutes=12)
+    now = utc("2026-05-10 12:00")
+    raised = [DailyGoal(date(2026, 5, 10), 20)]
+
+    assert build_summary(client, user, LANG, BERLIN, "monday", now)["currentStreak"] == 3
+    summary = build_summary(client, user, LANG, BERLIN, "monday", now, raised)
+    assert active_dates(summary) == ["2026-05-08", "2026-05-09"]
+    assert summary["currentStreak"] == 2
+    assert summary["activeToday"] is False
+
+
+def test_streak_reads_minutes_beyond_the_current_week(client):
+    user = 109
+    # Twenty consecutive days: minutes older than last7Days must be read too
+    for offset in range(20):
+        practise(client, user, LANG, utc("2026-05-01 08:00") + offset * 24 * 60 * SECONDS_PER_MINUTE)
+
+    assert build_summary(client, user, LANG, BERLIN, "monday", utc("2026-05-20 12:00"))["currentStreak"] == 20
+
+
 def test_minutes_only_day_is_not_active(client):
     user = 103
     summary = build_summary(client, user, LANG, BERLIN, "monday", utc("2026-05-10 12:00"))
@@ -172,11 +215,8 @@ def test_minutes_only_day_is_not_active(client):
 
 def test_streak_ending_yesterday(client):
     user = 104
-    add_activity(client, user, [
-        (LANG, utc("2026-06-08 09:00"), NOT_GRADED),
-        (LANG, utc("2026-06-09 09:00"), NOT_GRADED),
-        (LANG, utc("2026-06-06 09:00"), NOT_GRADED),
-    ])
+    for day in ("2026-06-06", "2026-06-08", "2026-06-09"):
+        practise(client, user, LANG, utc(f"{day} 09:00"))
 
     summary = build_summary(client, user, LANG, BERLIN, "monday", utc("2026-06-10 09:00"))
 
@@ -188,26 +228,23 @@ def test_streak_ending_yesterday(client):
 def test_language_isolation(client):
     user = 105
     now = utc("2026-07-15 12:00")
-    add_activity(client, user, [(LANG, utc("2026-07-15 08:00"), CORRECT)])
-    add_minutes(client, user, [(LANG, utc("2026-07-15 08:00"))])
+    practise(client, user, LANG, utc("2026-07-15 08:00"), CORRECT)
     before = build_summary(client, user, LANG, BERLIN, "monday", now)
 
     # Heavy activity in another language must not move the first language's numbers
-    add_activity(client, user, [
-        (OTHER_LANG, utc("2026-07-14 08:00"), WRONG),
-        (OTHER_LANG, utc("2026-07-15 09:00"), WRONG),
-    ])
-    add_minutes(client, user, [(OTHER_LANG, utc("2026-07-15 09:00")), (OTHER_LANG, utc("2026-07-15 09:01"))])
+    practise(client, user, OTHER_LANG, utc("2026-07-14 08:00"), WRONG)
+    practise(client, user, OTHER_LANG, utc("2026-07-15 09:00"), WRONG, minutes=15)
     after = build_summary(client, user, LANG, BERLIN, "monday", now)
     other = build_summary(client, user, OTHER_LANG, BERLIN, "monday", now)
 
     assert after == before
     assert after["currentStreak"] == 1
     assert after["accuracy"] == 1.0
-    assert after["minutesToday"] == 1
+    assert after["minutesToday"] == DEFAULT_DAILY_GOAL_MINUTES
+    assert after["actionsToday"] == MIN_DAILY_ACTIONS
     assert other["currentStreak"] == 2
     assert other["accuracy"] == 0.0
-    assert other["minutesToday"] == 2
+    assert other["minutesToday"] == 15
 
 
 def test_language_isolation_survives_merge(client):
@@ -284,8 +321,12 @@ def test_new_type_day_counts_like_dictation_day(client, offset, activity_type):
     dictation_user = 220 + offset
     ts = utc("2026-09-10 09:00")
     now = utc("2026-09-10 18:00")
-    client.insert(LEARNING_ACTIVITY_TABLE, [[new_user, LANG, activity_type, 0, ts, NOT_GRADED, "B2", "B1", 60]], LEVEL_COLUMNS)
-    client.insert(LEARNING_ACTIVITY_TABLE, [[dictation_user, LANG, "dictation", 0, ts, NOT_GRADED]], ACTIVITY_COLUMNS)
+    new_rows = [[new_user, LANG, activity_type, 0, ts, NOT_GRADED, "B2", "B1", 60]] * MIN_DAILY_ACTIONS
+    dictation_rows = [[dictation_user, LANG, "dictation", 0, ts, NOT_GRADED]] * MIN_DAILY_ACTIONS
+    client.insert(LEARNING_ACTIVITY_TABLE, new_rows, LEVEL_COLUMNS)
+    client.insert(LEARNING_ACTIVITY_TABLE, dictation_rows, ACTIVITY_COLUMNS)
+    for user in (new_user, dictation_user):
+        add_minutes(client, user, [(LANG, ts + i * SECONDS_PER_MINUTE) for i in range(DEFAULT_DAILY_GOAL_MINUTES)])
 
     new_summary = build_summary(client, new_user, LANG, BERLIN, "monday", now)
     dictation_summary = build_summary(client, dictation_user, LANG, BERLIN, "monday", now)

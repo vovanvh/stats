@@ -33,7 +33,7 @@ def test_like_dislike_row_is_inserted_with_sorted_columns(api, insert_mock):
     assert res.status_code == 200
     assert res.json() == {"status": "success"}
     insert_mock.assert_called_once_with(
-        LIKE_DISLIKE_TABLE, [[42, "translator", 0, 1]], ["id", "module", "type", "value"]
+        LIKE_DISLIKE_TABLE, [[42, "translator", 0, 1]], ["id", "module", "type", "value"], settings=stats.INSERT_SETTINGS
     )
 
 
@@ -55,7 +55,7 @@ def test_vocabulary_sr_row_is_inserted_unchanged(api, insert_mock):
 
     assert res.status_code == 200
     columns = sorted(row.keys())
-    insert_mock.assert_called_once_with(VOCABULARY_SR_TABLE, [[row[c] for c in columns]], columns)
+    insert_mock.assert_called_once_with(VOCABULARY_SR_TABLE, [[row[c] for c in columns]], columns, settings=stats.INSERT_SETTINGS)
 
 
 def test_arbitrary_table_and_columns_are_accepted(api, insert_mock):
@@ -64,8 +64,13 @@ def test_arbitrary_table_and_columns_are_accepted(api, insert_mock):
 
     assert res.status_code == 200
     insert_mock.assert_called_once_with(
-        "someOtherTable", [[1, 5.5], [2, 3]], ["chatId", "minutes"]
+        "someOtherTable", [[1, 5.5], [2, 3]], ["chatId", "minutes"], settings=stats.INSERT_SETTINGS
     )
+
+
+def test_insert_waits_until_the_rows_are_readable():
+    # The heartbeat of my-nest-voc is read back right after the insert answers
+    assert stats.INSERT_SETTINGS == {"wait_for_async_insert": 1}
 
 
 @pytest.mark.parametrize(

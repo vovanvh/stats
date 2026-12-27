@@ -24,6 +24,7 @@ to prove it is idempotent) and drops the database afterwards; the upgrade case d
 - `LikeDislikeStats` and `vocabularySR` rows are inserted with sorted columns.
 - Arbitrary table and column names are accepted; the table name is stripped.
 - Missing / empty / qualified / injected table names, bad column keys and empty `data` are 422.
+- The insert waits for the async flush (`wait_for_async_insert`), so the rows are readable once it answers.
 - An insert failure is a 500 carrying the ClickHouse message.
 
 ### `tests/test_youtube.py` — `/yt`, `/yt-list` retry with proxy rotation and error reasons (stubbed client)
@@ -48,13 +49,19 @@ to prove it is idempotent) and drops the database afterwards; the upgrade case d
 
 ### `tests/test_activity_summary.py` — activity summary (stubbed client)
 - `compute_streak`: ends today, ends yesterday, 0 when neither is active, stops at a gap, capped at `STREAK_LOOKBACK_DAYS`.
+- `goal_for_day`: the newest goal already started; the default before the first goal and without goals.
+- The rule: 10 minutes + 3 actions mark a day at the default goal; 10 + 2, 9 + 3, actions only and minutes only do not.
+- A raised goal keeps earlier days marked; a lowered goal does not mark them; of two goals on one day the last wins, in any order.
+- The streak stays alive from yesterday while today is not marked yet.
+- `goalMinutes`, `actionsToday` and `actionsGoal` of today; zero actions without activity.
+- Actions and minutes are both read from the lookback bound.
 - `accuracy` is null without graded answers and counts only the current week.
 - `last7Days` has `WEEK_LENGTH_DAYS` entries, oldest first, with per-day `active` / `minutes`.
 - `minutesThisWeek` follows `weekStart` (monday vs sunday).
 - A minutes-only day is not active.
-- The calendar query receives the `WEEK_START_MODES` mode, `STREAK_LOOKBACK_DAYS` and `WEEK_LENGTH_DAYS - 1`.
+- The calendar query receives the `WEEK_START_MODES` mode and `STREAK_LOOKBACK_DAYS`.
 - An unknown zone falls back to `UTC` in every query; zone lookups are cached.
-- Endpoint: default `weekStart`, reported fallback zone, 422 on missing fields / bad `weekStart`, 500 with detail on a ClickHouse error.
+- Endpoint: default `weekStart`, default goal without `dailyGoals`, goal history applied, reported fallback zone, 422 on missing fields / bad `weekStart` / bad goal, 500 with detail on a ClickHouse error.
 
 ### `tests/test_apply_ddl.py` — DDL sorting-key guard (stubbed client)
 - `expected_sorting_key` handles a bare `ORDER BY id` and a whitespace-normalised tuple key; no `ORDER BY` raises.
@@ -71,6 +78,9 @@ to prove it is idempotent) and drops the database afterwards; the upgrade case d
 - The same rows read in `UTC` land on the UTC days.
 - DST autumn (2026-10-25): 00:30-local rows before and after the switch land on the local days.
 - The same `minuteTs` inserted twice counts once, before and after `OPTIMIZE ... FINAL`.
+- The same minute from `telegram`, `ios` and `web` counts once, before and after `OPTIMIZE ... FINAL`.
+- A goal raised from the default to 20 keeps earlier 12-minute days and leaves today open.
+- A 20-day streak counts minutes older than `last7Days`.
 - A minutes-only day is not active; accuracy is null.
 - Streak ending yesterday.
 - Language isolation: rows in language 2 never change language 1 numbers.
@@ -79,4 +89,4 @@ to prove it is idempotent) and drops the database afterwards; the upgrade case d
 - A `learningActivity` row with `materialLevel`, `learnerLevel` and `score` reads them back unchanged, next to `result`.
 - A row without them reads `''`, `''`, `NULL`.
 - A row inserted before `005` (database `stats_test_upgrade`, dropped afterwards) reads `''`, `''`, `NULL` once `ddl/` is applied.
-- A day with only a `quiz`, `mistake-practice` or `grammar-exercise` row gives the same summary as a day with only a `dictation` row.
+- A day whose actions are `quiz`, `mistake-practice` or `grammar-exercise` rows gives the same summary as a day of `dictation` rows.
