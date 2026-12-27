@@ -11,6 +11,10 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/stats", tags=["statistics"])
 
+# Answer only after the rows are readable: the server runs with async_insert = 1, and my-nest-voc reads
+# the activity summary right after an awaited heartbeat write
+INSERT_SETTINGS = {"wait_for_async_insert": 1}
+
 # A bare ClickHouse identifier: keeps table and column names out of SQL injection.
 IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -76,7 +80,7 @@ def create_stat(stat: StatData):
     # Insert and surface a readable error instead of a bare failure
     try:
         client = get_clickhouse_client()
-        client.insert(stat.table, data, column_names)
+        client.insert(stat.table, data, column_names, settings=INSERT_SETTINGS)
     except Exception as exc:
         logger.exception("ClickHouse insert into '%s' failed", stat.table)
         raise HTTPException(

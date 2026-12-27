@@ -114,7 +114,9 @@ my-nest-voc `LearningActivityService`) and any future table. Columns a row omits
 
 The table name (stripped) and every column key must match `IDENTIFIER_PATTERN` (`^[A-Za-z_][A-Za-z0-9_]*$`);
 otherwise the request is rejected with 422. Column ordering is the sorted union of all row keys; a key missing
-from a row is sent as `None`. A failed ClickHouse insert returns 500 with
+from a row is sent as `None`. The insert passes `wait_for_async_insert=1` (`INSERT_SETTINGS`): the server runs with
+`async_insert = 1`, and my-nest-voc reads the activity summary right after an awaited heartbeat write, so the endpoint
+must answer only once the rows are readable. The price is the flush wait inside each write. A failed ClickHouse insert returns 500 with
 `detail: "ClickHouse insert into '<table>' failed: <reason>"`.
 
 Tests: `tests/test_stats.py` (router-only app, stubbed ClickHouse client) — commands in `docs/testing.md`.
@@ -152,23 +154,30 @@ Main files: @app/proxy.py, @app/routers/tor.py, @app/config.py
 ### 5. Activity Summary and Versioned ClickHouse DDL
 
 `POST /stats/activity-summary` answers "what is this user's streak and practice time" for one
-`(externalId, languageId)` in the caller's IANA time zone. Body: `{externalId, languageId, timeZone, weekStart?}`
-(`weekStart` = `monday` default or `sunday`, anything else 422). Response: `currentStreak`, `activeToday`,
-`last7Days` (7 entries `{date, active, minutes}`, oldest first), `minutesToday`, `minutesThisWeek`, `accuracy`
-and `timeZone` (the zone actually used).
+`(externalId, languageId)` in the caller's IANA time zone. Body: `{externalId, languageId, timeZone, weekStart?,
+dailyGoals?}` (`weekStart` = `monday` default or `sunday`, anything else 422; `dailyGoals` = the user's goal history
+`[{fromDate: 'YYYY-MM-DD', minutes}]` in any order, default empty). Response: `currentStreak`, `activeToday`,
+`last7Days` (7 entries `{date, active, minutes}`, oldest first), `minutesToday`, `goalMinutes`, `actionsToday`,
+`actionsGoal`, `minutesThisWeek`, `accuracy` and `timeZone` (the zone actually used).
 
 All calendar math runs in ClickHouse: one query returns local today, `toStartOfWeek(today, mode)` and the
-local-midnight lower bounds as epoch seconds; the activity and minutes queries group by `toDate(ts, tz)`, so
+local-midnight lower bound as epoch seconds; the activity and minutes queries group by `toDate(ts, tz)`, so
 00:30 local counts on the local day and DST shifts are handled by the server's tzdata. Python only walks the
 streak and sums days. All SQL uses server-side parameters (`{name:Type}`).
 
-- A day is active only with ≥1 `learningActivity` row; minutes alone never make a day active.
-- Minutes come from `appUsageMinute` with `uniqExact(minuteTs)`, so duplicate rows count once.
+- A day is active (marked) with ≥ `MIN_DAILY_ACTIONS` (3) `learningActivity` rows **and** at least that day's goal in
+  practice minutes (VBM-908). `last7Days`, `activeToday` and the streak all use `find_marked_days`.
+- `goal_for_day` takes the newest goal starting on or before the day, so a change never rewrites earlier days; a day
+  before the first goal uses `DEFAULT_DAILY_GOAL_MINUTES` (10). An older caller without `dailyGoals` gets the default
+  goal on every day. my-nest-voc owns the setting and its limits: keep the default in sync with its
+  `DAILY_GOAL_DEFAULT_MINUTES`.
+- Minutes come from `appUsageMinute` with `uniqExact(minuteTs)`, so duplicate rows count once, also when the bot
+  (`platform` = `telegram`), the phone and the desktop send the same minute.
 - Streak = consecutive active days ending today or yesterday, else 0; capped at `STREAK_LOOKBACK_DAYS` (365),
-  which is also how far back activity is read.
+  which is also how far back activity and minutes are read.
 - `accuracy` = `countIf(result = 1) / countIf(result >= 0)` over the current week, `null` with no graded rows.
 - An unknown zone (not in `system.time_zones`, cached per process) silently falls back to `UTC`.
-- Constants: `WEEK_LENGTH_DAYS`, `STREAK_LOOKBACK_DAYS`, `DEFAULT_TIME_ZONE`, `WEEK_START_MODES`,
+- Constants: `WEEK_LENGTH_DAYS`, `STREAK_LOOKBACK_DAYS`, `DEFAULT_DAILY_GOAL_MINUTES`, `MIN_DAILY_ACTIONS`, `DEFAULT_TIME_ZONE`, `WEEK_START_MODES`,
   `DEFAULT_WEEK_START`, table names — all in `app/services/activity_summary.py`.
 
 Schema lives in `ddl/NNN_<table>.sql` (idempotent `CREATE TABLE IF NOT EXISTS`, unqualified names):
@@ -178,7 +187,7 @@ into another's) and `learningActivity` (`MergeTree ORDER BY (externalId, ts)`, `
 `ddl/005_learningActivity_levels.sql` (VBM-585) is an `ALTER TABLE learningActivity ADD COLUMN IF NOT EXISTS` file:
 `materialLevel` and `learnerLevel` (`LowCardinality(String) DEFAULT ''`, CEFR label `A1`..`C2`, `''` = unknown) and
 `score` (`Nullable(UInt8)`, 0–100, `NULL` = not scored). Rows written before it, or without these keys, read `''`,
-`''`, `NULL`. The activity summary ignores these columns and every `activityType`: any row makes its day active.
+`''`, `NULL`. The activity summary ignores these columns and every `activityType`: each row is one action.
 `scripts/apply_ddl.py [--database NAME]` creates the database if missing and applies the files in name order, then
 compares the `system.tables.sorting_key` of every `CREATE TABLE` file's table with its `ORDER BY` and exits non-zero
 on a mismatch (`IF NOT EXISTS` would otherwise keep a stale table silently; drop it and re-run); `ALTER` files are

@@ -4,14 +4,19 @@ Activity summary: streak, local-day activity, practice minutes and accuracy for 
 Calendar math (local day, week start, local midnights) runs in ClickHouse via the caller's IANA zone;
 Python only walks the streak and sums the per-day rows.
 """
+from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Any, Dict, Iterable, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
 
 # Days shown in last7Days and the fallback week length
 WEEK_LENGTH_DAYS = 7
-# Longest streak that is counted; also how far back activity is read
+# Longest streak that is counted; also how far back activity and minutes are read
 STREAK_LOOKBACK_DAYS = 365
+# Practice minutes that mark a day without a stored goal; keep in sync with my-nest-voc DAILY_GOAL_DEFAULT_MINUTES
+DEFAULT_DAILY_GOAL_MINUTES = 10
+# Learning actions a day needs, besides the goal, to be marked
+MIN_DAILY_ACTIONS = 3
 # Zone used when the caller's zone is unknown to ClickHouse
 DEFAULT_TIME_ZONE = "UTC"
 # toStartOfWeek mode per accepted weekStart value
@@ -22,12 +27,11 @@ DEFAULT_WEEK_START = "monday"
 APP_USAGE_MINUTE_TABLE = "appUsageMinute"
 LEARNING_ACTIVITY_TABLE = "learningActivity"
 
-# Today, week start and the two lower bounds (as UTC epoch seconds of local midnights) in the caller's zone
+# Today, week start and the read lower bound (as UTC epoch seconds of a local midnight) in the caller's zone
 CALENDAR_SQL = (
     "SELECT toDate(toDateTime({now:UInt32}), {tz:String}) AS today, "
     "toStartOfWeek(today, {weekMode:UInt8}) AS weekStart, "
-    "toUnixTimestamp(toDateTime(today - {lookback:UInt16}, {tz:String})) AS activityFromTs, "
-    "toUnixTimestamp(toDateTime(least(weekStart, today - {last7Offset:UInt8}), {tz:String})) AS minutesFromTs"
+    "toUnixTimestamp(toDateTime(today - {lookback:UInt16}, {tz:String})) AS fromTs"
 )
 
 # Learning actions per local day, with graded / correct counts for accuracy
@@ -62,8 +66,7 @@ class Calendar:
 
     today: date
     week_start: date
-    activity_from_ts: int
-    minutes_from_ts: int
+    from_ts: int
 
 
 @dataclass
@@ -73,6 +76,14 @@ class ActivityDay:
     actions: int
     correct: int
     graded: int
+
+
+@dataclass
+class DailyGoal:
+    """Practice-minute goal in force from one local day until the next goal starts."""
+
+    from_date: date
+    minutes: int
 
 
 def resolve_time_zone(client: Any, time_zone: str) -> str:
@@ -91,7 +102,7 @@ def resolve_time_zone(client: Any, time_zone: str) -> str:
 
 def load_calendar(client: Any, time_zone: str, week_start: str, now_ts: int) -> Calendar:
     """
-    Compute today, the week start and the read lower bounds in the caller's zone.
+    Compute today, the week start and the read lower bound in the caller's zone.
     """
     # One row with the local anchors
     row = client.query(
@@ -101,10 +112,9 @@ def load_calendar(client: Any, time_zone: str, week_start: str, now_ts: int) -> 
             "tz": time_zone,
             "weekMode": WEEK_START_MODES[week_start],
             "lookback": STREAK_LOOKBACK_DAYS,
-            "last7Offset": WEEK_LENGTH_DAYS - 1,
         },
     ).result_rows[0]
-    return Calendar(today=row[0], week_start=row[1], activity_from_ts=row[2], minutes_from_ts=row[3])
+    return Calendar(today=row[0], week_start=row[1], from_ts=row[2])
 
 
 def fetch_activity_days(
@@ -147,6 +157,30 @@ def fetch_minute_days(
     return {row[0]: row[1] for row in rows}
 
 
+def goal_for_day(goals: Sequence[DailyGoal], day: date) -> int:
+    """
+    Return the goal in force on `day`: the newest one starting on or before it.
+    `goals` must be sorted by `from_date`; a day before the first goal gets DEFAULT_DAILY_GOAL_MINUTES.
+    """
+    # Position after the last goal that already started; the later of two same-day goals wins
+    position = bisect_right(goals, day, key=lambda goal: goal.from_date)
+    return goals[position - 1].minutes if position else DEFAULT_DAILY_GOAL_MINUTES
+
+
+def find_marked_days(
+    activity: Dict[date, ActivityDay], minutes: Dict[date, int], goals: Sequence[DailyGoal]
+) -> Set[date]:
+    """
+    Return the local days that count for the streak: at least MIN_DAILY_ACTIONS learning actions
+    and at least that day's goal in practice minutes.
+    """
+    return {
+        day
+        for day, counts in activity.items()
+        if counts.actions >= MIN_DAILY_ACTIONS and minutes.get(day, 0) >= goal_for_day(goals, day)
+    }
+
+
 def compute_streak(active_days: Set[date], today: date) -> int:
     """
     Count consecutive active days ending today, or yesterday when today is not active yet.
@@ -171,10 +205,17 @@ def sum_minutes(minute_days: Dict[date, int], days: Iterable[date]) -> int:
 
 
 def build_summary(
-    client: Any, external_id: int, language_id: int, time_zone: str, week_start: str, now_ts: int
+    client: Any,
+    external_id: int,
+    language_id: int,
+    time_zone: str,
+    week_start: str,
+    now_ts: int,
+    daily_goals: Sequence[DailyGoal] = (),
 ) -> Dict[str, Any]:
     """
     Build the full activity summary for one user and language at `now_ts`.
+    `daily_goals` is the user's goal history in any order; without it every day uses the default goal.
     `timeZone` in the result is the zone actually used after the UTC fallback.
     """
     # Resolve the zone and the local calendar anchors
@@ -182,10 +223,12 @@ def build_summary(
     calendar = load_calendar(client, zone, week_start, now_ts)
     today = calendar.today
 
-    # Read per-day activity and minutes
-    activity = fetch_activity_days(client, external_id, language_id, zone, calendar.activity_from_ts, now_ts)
-    minutes = fetch_minute_days(client, external_id, language_id, zone, calendar.minutes_from_ts, now_ts)
-    active_days = {day for day, counts in activity.items() if counts.actions > 0}
+    goals = sorted(daily_goals, key=lambda goal: goal.from_date)
+
+    # Read per-day activity and minutes over the whole streak window: a marked day needs both
+    activity = fetch_activity_days(client, external_id, language_id, zone, calendar.from_ts, now_ts)
+    minutes = fetch_minute_days(client, external_id, language_id, zone, calendar.from_ts, now_ts)
+    active_days = find_marked_days(activity, minutes, goals)
 
     # Last WEEK_LENGTH_DAYS local days, oldest first
     last_days = [today - timedelta(days=offset) for offset in range(WEEK_LENGTH_DAYS - 1, -1, -1)]
@@ -207,6 +250,9 @@ def build_summary(
         "activeToday": today in active_days,
         "last7Days": last_7_days,
         "minutesToday": minutes.get(today, 0),
+        "goalMinutes": goal_for_day(goals, today),
+        "actionsToday": activity[today].actions if today in activity else 0,
+        "actionsGoal": MIN_DAILY_ACTIONS,
         "minutesThisWeek": sum_minutes(minutes, week_days),
         "accuracy": accuracy,
         "timeZone": zone,
