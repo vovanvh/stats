@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `appUsageMinute.app` and `appUsageMinute.section` (`ddl/006_appUsageMinute_app_section.sql`): the app and the section a minute came from, `''` = unknown (VBM-926).
 - `POST /stats/activity-summary`: a day is active with the daily goal reached (`dailyGoals` history, default 10 minutes) and at least 3 learning actions; new `goalMinutes`, `actionsToday`, `actionsGoal` (VBM-908).
 - `POST /stats/activity-summary`: streak, last 7 local days, minutes today / this week and weekly accuracy per user, language and IANA time zone (VBM-244).
 - Versioned ClickHouse DDL in `ddl/` (`vocabularySR`, `LikeDislikeStats`, `appUsageMinute`, `learningActivity`) and `scripts/apply_ddl.py` to apply it; `scripts/deploy.sh` runs it on every prod deploy (VBM-244).

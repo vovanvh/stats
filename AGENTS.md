@@ -160,7 +160,8 @@ local-midnight lower bounds as epoch seconds; the activity and minutes queries g
 00:30 local counts on the local day and DST shifts are handled by the server's tzdata. Python only walks the
 streak and sums days. All SQL uses server-side parameters (`{name:Type}`).
 
-- A day is active only with ≥1 `learningActivity` row; minutes alone never make a day active.
+- A day is active with ≥ `MIN_DAILY_ACTIONS` (3) `learningActivity` rows **and** at least that day's goal in practice
+  minutes (VBM-908; `dailyGoals` in the body, `DEFAULT_DAILY_GOAL_MINUTES` = 10 without it).
 - Minutes come from `appUsageMinute` with `uniqExact(minuteTs)`, so duplicate rows count once.
 - Streak = consecutive active days ending today or yesterday, else 0; capped at `STREAK_LOOKBACK_DAYS` (365),
   which is also how far back activity is read.
@@ -173,13 +174,22 @@ Schema lives in `ddl/NNN_<table>.sql` (idempotent `CREATE TABLE IF NOT EXISTS`, 
 `vocabularySR`, `LikeDislikeStats` (snapshots of the hand-made tables), `appUsageMinute`
 (`ReplacingMergeTree ORDER BY (externalId, languageId, minuteTs)`, so a merge never collapses one language's minute
 into another's) and `learningActivity` (`MergeTree ORDER BY (externalId, ts)`, `result` -1 n/a / 0 wrong / 1 correct).
+`ddl/005_learningActivity_levels.sql` (VBM-585) adds `materialLevel`, `learnerLevel` and `score` to `learningActivity`.
+`ddl/006_appUsageMinute_app_section.sql` (VBM-926) adds `app` (`desktop` | `mini-app` | `bot`) and `section` (`home`,
+`reading`, `listening`, `video`, `audio`, `read-aloud`, `dictation`, `writing`, `grammar`, `words`, `chat`, `other`) to
+`appUsageMinute`, both `LowCardinality(String) DEFAULT ''` (`''` = unknown). my-nest-voc owns and checks both lists.
+They are not in the sorting key: a minute has one section and the last written row survives. Read them with
+`FROM appUsageMinute FINAL`; without `FINAL` a minute sent twice can show two rows until a merge. The activity summary
+ignores both columns.
 `scripts/apply_ddl.py [--database NAME]` creates the database if missing and applies the files in name order, then
-compares every table's `system.tables.sorting_key` with its file's `ORDER BY` and exits non-zero on a mismatch
-(`IF NOT EXISTS` would otherwise keep a stale table silently; drop it and re-run). `scripts/deploy.sh` runs it on every prod deploy (`krys-stats-prod`), so `ddl/`
-must stay additive and idempotent (no `ALTER` without applied-file tracking).
+compares the `system.tables.sorting_key` of every `CREATE TABLE` file's table with its `ORDER BY` and exits non-zero on
+a mismatch (`IF NOT EXISTS` would otherwise keep a stale table silently; drop it and re-run); `ALTER` files are skipped
+by that check. `scripts/deploy.sh` runs it on every prod deploy (`krys-stats-prod`), so `ddl/` must stay additive and
+idempotent: a new column is an `ALTER ... ADD COLUMN IF NOT EXISTS` file, never a destructive `ALTER` (there is no
+applied-file tracking). Deploy a new column here before the writer that sends it.
 Writers must send `DateTime` columns as unix epoch seconds through `POST /stats/`.
 
-Tests: `tests/test_activity_summary.py` (stubbed client), `tests/test_apply_ddl.py` (sorting-key guard) and
+Tests: `tests/test_activity_summary.py` (stubbed client), `tests/test_apply_ddl.py` (sorting-key guard, ALTER files) and
 `tests/integration/test_activity_summary_clickhouse.py` (real ClickHouse, `STATS_IT=1`, DST / 00:30 /
 duplicate-minute / language-isolation fixtures, also after `OPTIMIZE ... FINAL`) — see `docs/testing.md`.
 

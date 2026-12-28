@@ -70,6 +70,8 @@ to prove it is idempotent) and drops the database afterwards; the upgrade case d
 - `verify_sorting_keys` passes on a match and raises on a stale key or a missing table.
 - `creates_table` tells a `CREATE TABLE` file from an `ALTER TABLE` file.
 - The repo's `learningActivity_levels` file is an `ALTER` adding three columns with `ADD COLUMN IF NOT EXISTS`.
+- The repo's `appUsageMinute_app_section` file is an `ALTER` adding two columns the same way.
+- Exactly one `CREATE TABLE` file creates `appUsageMinute`.
 - `verify_sorting_keys` skips `ALTER` files; `apply_ddl` still runs them, in name order.
 
 ### `tests/integration/test_activity_summary_clickhouse.py` — real ClickHouse (`STATS_IT=1`)
@@ -86,7 +88,9 @@ to prove it is idempotent) and drops the database afterwards; the upgrade case d
 - Language isolation: rows in language 2 never change language 1 numbers.
 - Language isolation survives a merge: the same `minuteTs` in two languages is still one minute each after `OPTIMIZE ... FINAL`.
 - Unknown zone falls back to `UTC`.
+- A minute written twice reads the `app` and `section` of the last write with `FINAL` and counts once, before and after `OPTIMIZE ... FINAL`.
+- A minute without `app` and `section` reads `''`, `''`.
 - A `learningActivity` row with `materialLevel`, `learnerLevel` and `score` reads them back unchanged, next to `result`.
 - A row without them reads `''`, `''`, `NULL`.
-- A row inserted before `005` (database `stats_test_upgrade`, dropped afterwards) reads `''`, `''`, `NULL` once `ddl/` is applied.
+- Rows inserted before the `ALTER` files `005` and `006` (database `stats_test_upgrade`, dropped afterwards) read `''`, `''`, `NULL` (levels, score) and `''`, `''` (app, section) once `ddl/` is applied.
 - A day whose actions are `quiz`, `mistake-practice` or `grammar-exercise` rows gives the same summary as a day of `dictation` rows.

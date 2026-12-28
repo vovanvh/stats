@@ -40,6 +40,12 @@ READ_LEVELS_SQL = (
 NO_LEVEL = ""
 NEW_ACTIVITY_TYPES = ["quiz", "mistake-practice", "grammar-exercise"]
 MINUTE_COLUMNS = ["externalId", "languageId", "minuteTs", "platform", "appVersion"]
+SECTION_COLUMNS = MINUTE_COLUMNS + ["app", "section"]
+READ_SECTIONS_SQL = (
+    f"SELECT app, section FROM {APP_USAGE_MINUTE_TABLE} FINAL "
+    "WHERE externalId = {user:Int64} ORDER BY minuteTs"
+)
+NO_SECTION = ""
 EXPECTED_TABLES = {"vocabularySR", "LikeDislikeStats", APP_USAGE_MINUTE_TABLE, LEARNING_ACTIVITY_TABLE}
 SECONDS_PER_MINUTE = 60
 APP_USAGE_MINUTE_KEY = "externalId, languageId, minuteTs"
@@ -270,6 +276,35 @@ def test_unknown_zone_falls_back_to_utc(client):
     assert active_dates(summary) == ["2026-03-28", "2026-03-29"]
 
 
+def read_sections(client, external_id):
+    """(app, section) of one user's minutes, oldest first, one row per minute (FINAL)."""
+    return client.query(READ_SECTIONS_SQL, parameters={"user": external_id}).result_rows
+
+
+def test_last_written_section_names_the_minute(client):
+    user = 204
+    minute = utc("2026-09-01 10:00")
+    now = utc("2026-09-01 12:00")
+    # The same minute is sent twice: first as a video, then as a chat
+    for section in ("video", "chat"):
+        client.insert(APP_USAGE_MINUTE_TABLE, [[user, LANG, minute, "web", "", "desktop", section]], SECTION_COLUMNS)
+
+    assert read_sections(client, user) == [("desktop", "chat")]
+    assert build_summary(client, user, LANG, BERLIN, "monday", now)["minutesToday"] == 1
+
+    # The merge keeps the same row and the same count
+    merge_minutes(client)
+    assert read_sections(client, user) == [("desktop", "chat")]
+    assert build_summary(client, user, LANG, BERLIN, "monday", now)["minutesToday"] == 1
+
+
+def test_minute_without_section_reads_empty(client):
+    user = 205
+    add_minutes(client, user, [(LANG, utc("2026-09-01 10:00"))])
+
+    assert read_sections(client, user) == [(NO_SECTION, NO_SECTION)]
+
+
 def read_levels(client, external_id):
     """(materialLevel, learnerLevel, score, result) of one user's rows, oldest first."""
     return client.query(READ_LEVELS_SQL, parameters={"user": external_id}).result_rows
@@ -293,24 +328,26 @@ def test_row_without_levels_reads_empty(client):
     assert read_levels(client, user) == [(NO_LEVEL, NO_LEVEL, None, NOT_GRADED)]
 
 
-def test_row_inserted_before_levels_file_stays_empty():
+def test_rows_inserted_before_alter_files_stay_empty():
     user = 203
     admin = get_clickhouse_client()
     admin.command(f"DROP DATABASE IF EXISTS {UPGRADE_DATABASE}")
     admin.command(f"CREATE DATABASE {UPGRADE_DATABASE}")
     try:
-        # Build the pre-005 schema: only the CREATE TABLE files
+        # Build the schema without the ALTER files (005, 006): only the CREATE TABLE files
         legacy = get_clickhouse_client(UPGRADE_DATABASE)
         for path in list_ddl_files():
             if creates_table(path.read_text()):
                 legacy.command(path.read_text())
         legacy.insert(LEARNING_ACTIVITY_TABLE, [[user, LANG, "dictation", 0, utc("2026-09-01 10:00"), CORRECT]], ACTIVITY_COLUMNS)
+        add_minutes(legacy, user, [(LANG, utc("2026-09-01 10:00"))])
 
-        # Apply the full ddl/ (adds the columns) and read the old row back
+        # Apply the full ddl/ (adds the columns) and read the old rows back
         apply_ddl(UPGRADE_DATABASE)
         upgraded = get_clickhouse_client(UPGRADE_DATABASE)
 
         assert read_levels(upgraded, user) == [(NO_LEVEL, NO_LEVEL, None, CORRECT)]
+        assert read_sections(upgraded, user) == [(NO_SECTION, NO_SECTION)]
     finally:
         admin.command(f"DROP DATABASE IF EXISTS {UPGRADE_DATABASE}")
 
