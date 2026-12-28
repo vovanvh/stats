@@ -336,7 +336,8 @@ POST /stats/activity-summary
 **Logic** (`app/services/activity_summary.py`):
 1. `timeZone` is checked against `system.time_zones` (cached per process); unknown → `UTC`
 2. ClickHouse computes local today, the week start (`toStartOfWeek`) and the local-midnight lower bounds
-3. `learningActivity` is grouped by `toDate(ts, tz)`; a day is active with ≥1 row for (externalId, languageId)
+3. `learningActivity` is grouped by `toDate(ts, tz)`; a day is active with at least 3 rows for
+   (externalId, languageId) and that day's practice goal reached (VBM-908)
 4. `appUsageMinute` is grouped by `toDate(minuteTs, tz)` with `uniqExact(minuteTs)`, so duplicate minutes count once
    (the table key includes `languageId`, so merges never collapse minutes across languages)
 5. Streak = consecutive active days ending today or yesterday, capped at `STREAK_LOOKBACK_DAYS` (365)
@@ -347,23 +348,31 @@ POST /stats/activity-summary
 - `500` — a ClickHouse read failed; body `{"detail": "ClickHouse activity summary failed: <reason>"}`
 
 ##### 3b. ClickHouse Schema (`ddl/`)
-Versioned, idempotent DDL: `001_vocabularySR.sql`, `002_LikeDislikeStats.sql`, `003_appUsageMinute.sql`,
-`004_learningActivity.sql`. Production: `scripts/deploy.sh` runs
-`docker exec krys-stats-prod python scripts/apply_ddl.py` after every container restart, so new tables appear on deploy.
+Versioned, idempotent DDL, applied in name order: `001_vocabularySR.sql`, `002_LikeDislikeStats.sql`,
+`003_appUsageMinute.sql`, `004_learningActivity.sql` create the tables; `005_learningActivity_levels.sql` (`materialLevel`,
+`learnerLevel`, `score`) and `006_appUsageMinute_app_section.sql` (`app`, `section`) add columns to them. Production: `scripts/deploy.sh` runs
+`docker exec krys-stats-prod python scripts/apply_ddl.py` after every container restart, so new tables and columns appear on deploy.
 Locally (dev container `krys-stats`) apply by hand:
 ```bash
 docker exec krys-stats python scripts/apply_ddl.py                 # default database
 docker exec krys-stats python scripts/apply_ddl.py --database NAME # any other database (created if missing)
 ```
-Only additive `CREATE ... IF NOT EXISTS` files belong in `ddl/` while it is re-run on every deploy; an `ALTER` would
-need applied-file tracking first.
-After applying, the runner compares each table's `system.tables.sorting_key` with the file's `ORDER BY` and exits
-non-zero on a mismatch (`<table>: sorting key '<actual>' differs from ddl '<expected>'; DROP TABLE and re-run`).
+Every file is re-run on every deploy, so only additive, idempotent files belong in `ddl/`: `CREATE TABLE IF NOT EXISTS`
+for a new table, `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` for a new column, never a destructive `ALTER` (there is no
+applied-file tracking). Deploy a new column here before the writer that sends it.
+After applying, the runner compares the `system.tables.sorting_key` of every `CREATE TABLE` file's table with its
+`ORDER BY` (`ALTER` files are skipped) and exits non-zero on a mismatch (`<table>: sorting key '<actual>' differs from ddl '<expected>'; DROP TABLE and re-run`).
 `appUsageMinute` is keyed `(externalId, languageId, minuteTs)`. One-off migration for any environment created before
 VBM-244's fix (old key `(externalId, minuteTs)`, no writers yet, so nothing is lost):
 ```bash
 docker exec v_clickhouse_new clickhouse-client -q "DROP TABLE default.appUsageMinute"
 docker exec krys-stats python scripts/apply_ddl.py
+```
+`appUsageMinute.app` (`desktop`, `mini-app`, `bot`) and `appUsageMinute.section` (`reading`, `video`, `chat`, `words`, ...)
+say where a minute came from; `''` = unknown. my-nest-voc owns and checks both lists. They are not in the sorting key:
+the last written row of a minute survives. Raw readers use `FINAL`, or a minute sent twice can show two rows until a merge:
+```sql
+SELECT app, section, count() AS minutes FROM appUsageMinute FINAL WHERE externalId = 42 GROUP BY app, section
 ```
 `DateTime` columns (`minuteTs`, `ts`) must be sent to `POST /stats/` as unix epoch seconds; an ISO string fails the insert.
 

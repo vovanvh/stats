@@ -92,6 +92,20 @@ def test_repo_learning_activity_levels_file_is_an_idempotent_alter():
     assert sql.count("\n    ADD COLUMN IF NOT EXISTS ") == 3
 
 
+def test_repo_app_usage_minute_section_file_is_an_idempotent_alter():
+    path = next(p for p in list_ddl_files() if p.name.endswith("appUsageMinute_app_section.sql"))
+    sql = path.read_text()
+
+    assert creates_table(sql) is False
+    assert sql.count("\n    ADD COLUMN IF NOT EXISTS ") == 2
+
+
+def test_repo_app_usage_minute_has_one_create_file():
+    created = [table_name(p.read_text()) for p in list_ddl_files() if creates_table(p.read_text())]
+
+    assert created.count("appUsageMinute") == 1
+
+
 def test_verify_sorting_keys_skips_alter_files(tmp_path):
     files = write_files(tmp_path)
     alter = tmp_path / "003_t2_extra.sql"

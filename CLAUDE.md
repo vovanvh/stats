@@ -188,6 +188,12 @@ into another's) and `learningActivity` (`MergeTree ORDER BY (externalId, ts)`, `
 `materialLevel` and `learnerLevel` (`LowCardinality(String) DEFAULT ''`, CEFR label `A1`..`C2`, `''` = unknown) and
 `score` (`Nullable(UInt8)`, 0–100, `NULL` = not scored). Rows written before it, or without these keys, read `''`,
 `''`, `NULL`. The activity summary ignores these columns and every `activityType`: each row is one action.
+`ddl/006_appUsageMinute_app_section.sql` (VBM-926) adds `app` (`desktop` | `mini-app` | `bot`) and `section` (`home`,
+`reading`, `listening`, `video`, `audio`, `read-aloud`, `dictation`, `writing`, `grammar`, `words`, `chat`, `other`) to
+`appUsageMinute`, both `LowCardinality(String) DEFAULT ''` (`''` = unknown). my-nest-voc owns and checks both lists.
+They are not in the sorting key: a minute has one section and the last written row survives. Read them with
+`FROM appUsageMinute FINAL`; without `FINAL` a minute sent twice can show two rows until a merge. The activity summary
+ignores both columns.
 `scripts/apply_ddl.py [--database NAME]` creates the database if missing and applies the files in name order, then
 compares the `system.tables.sorting_key` of every `CREATE TABLE` file's table with its `ORDER BY` and exits non-zero
 on a mismatch (`IF NOT EXISTS` would otherwise keep a stale table silently; drop it and re-run); `ALTER` files are
@@ -198,7 +204,7 @@ Writers must send `DateTime` columns as unix epoch seconds through `POST /stats/
 
 Tests: `tests/test_activity_summary.py` (stubbed client), `tests/test_apply_ddl.py` (sorting-key guard, ALTER files) and
 `tests/integration/test_activity_summary_clickhouse.py` (real ClickHouse, `STATS_IT=1`, DST / 00:30 /
-duplicate-minute / language-isolation fixtures, also after `OPTIMIZE ... FINAL`; levels / score round-trip and
-upgrade of a pre-`005` row) — see `docs/testing.md`.
+duplicate-minute / language-isolation fixtures, also after `OPTIMIZE ... FINAL`; levels / score round-trip, the last
+written section of a minute and upgrade of rows older than the `ALTER` files) — see `docs/testing.md`.
 
 Main files: @app/routers/activity_summary.py, @app/services/activity_summary.py, @scripts/apply_ddl.py, @ddl/
