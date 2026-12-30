@@ -128,6 +128,23 @@ def test_short_article_named_like_comments_is_not_replaced_by_a_longer_teaser(bl
     assert "how the old bridge was built" not in text
 
 
+def test_nested_comments_are_read_once(monkeypatch):
+    # A discussion where every answer lies inside the comment it answers
+    depth = 100
+    thread = "".join(f'<div class="comment"><p>Reader {i} writes a long answer.</p>' for i in range(depth)) + "</div>" * depth
+    html = load("short_article.html").replace("</article>", f"</article>{thread}", 1)
+    read = []
+    visible_text = page_content._visible_text
+    monkeypatch.setattr(page_content, "_visible_text", lambda element: read.append(element) or visible_text(element))
+
+    text = extract_main_content(html)
+
+    assert "The town library opens at noon this Friday" in text
+    assert "writes a long answer" not in text
+    # Only the outermost comment is read
+    assert len([element for element in read if element.get("class") == "comment"]) == 1
+
+
 def test_page_wrapper_named_after_its_banner_is_not_removed(clean_article_text):
     html = article_with_appeal('<div class="donate-banner">', "</div>")
     html = html.replace('class="mw-page-container"', 'class="mw-page-container has-banner"')

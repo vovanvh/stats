@@ -143,9 +143,19 @@ def _lines_of(tree: lxml_html.HtmlElement) -> str:
 
 
 def _drop_blocks(tree: lxml_html.HtmlElement, is_block: Callable[[lxml_html.HtmlElement], bool]) -> bool:
-    """Removes every matching element from the tree; answers whether anything was removed."""
+    """
+    Removes every matching element from the tree; answers whether anything was removed.
+    A block goes with all it holds, so nothing inside it is checked: a deep discussion is read once.
+    """
     # Collected first: the tree must not change while it is walked
-    blocks: List[lxml_html.HtmlElement] = [element for element in tree.iter(etree.Element) if is_block(element)]
+    blocks: List[lxml_html.HtmlElement] = []
+    waiting: List[lxml_html.HtmlElement] = [tree]
+    while waiting:
+        element = waiting.pop()
+        if is_block(element):
+            blocks.append(element)
+        else:
+            waiting.extend(element.iterchildren(etree.Element, reversed=True))
     for block in blocks:
         _drop(block)
     return bool(blocks)

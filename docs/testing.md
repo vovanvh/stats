@@ -28,6 +28,7 @@ to prove it is idempotent) and drops the database afterwards; the upgrade case d
 - A short post in a block named `paywall` is not replaced by the comments or the menu.
 - A comment thread that is the only `<article>` of the page never replaces a short post.
 - A short article whose own block is named like comments (class or id) is not replaced by a longer teaser.
+- Comments nested in each other are read once, at the outermost one.
 - A page wrapper named after its banner is not removed.
 - An error in the checks keeps the Readability text.
 - Empty or broken HTML does not raise; an XML declaration does not stop the checks.
