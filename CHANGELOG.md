@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tests/test_activity_summary.py`, gated real-ClickHouse suite `tests/integration/` (`STATS_IT=1`) and `docs/testing.md` (VBM-244).
 
 ### Fixed
+- `GET /scrape`: a line beside the article inside `<main>` ("From Wikipedia, the free encyclopedia", the page title, a menu line) or one section of a wiki article is no longer taken for a short article; the check of a page with deeply nested blocks takes linear time (VBM-982).
 - `GET /scrape`: the main text is extracted in a thread, so a large page does not block other requests; a short article whose block is named like comments is not replaced by a longer teaser (VBM-984).
 - `GET /scrape`: `mainContent` is the article, not the Wikipedia donation appeal or another banner; a main text much shorter than the page is checked first (`app/services/page_content.py`, VBM-982).
 - `appUsageMinute` sorting key is now `(externalId, languageId, minuteTs)`; the old `(externalId, minuteTs)` key let a merge drop one language's minute when two languages shared it. Existing tables must be dropped and re-created (VBM-244).
