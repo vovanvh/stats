@@ -189,24 +189,31 @@ dailyGoals?}` (`weekStart` = `monday` default or `sunday`, anything else 422; `d
 `actionsGoal`, `minutesThisWeek`, `accuracy` and `timeZone` (the zone actually used).
 
 All calendar math runs in ClickHouse: one query returns local today, `toStartOfWeek(today, mode)` and the
-local-midnight lower bound as epoch seconds; the activity and minutes queries group by `toDate(ts, tz)`, so
-00:30 local counts on the local day and DST shifts are handled by the server's tzdata. Python only walks the
-streak and sums days. All SQL uses server-side parameters (`{name:Type}`).
+local-midnight lower bound as epoch seconds; the activity (also by type and result) and minutes queries group by `toDate(ts, tz)`, so
+00:30 local counts on the local day and DST shifts are handled by the server's tzdata. Python turns
+rows into tasks, walks the streak and sums days. All SQL uses server-side parameters (`{name:Type}`).
 
-- A day is active (marked) with ≥ `MIN_DAILY_ACTIONS` (3) `learningActivity` rows **and** at least that day's goal in
+- A day is active (marked) with ≥ `MIN_DAILY_ACTIONS` (3) tasks **and** at least that day's goal in
   practice minutes (VBM-908). `last7Days`, `activeToday` and the streak all use `find_marked_days`.
 - `goal_for_day` takes the newest goal starting on or before the day, so a change never rewrites earlier days; a day
   before the first goal uses `DEFAULT_DAILY_GOAL_MINUTES` (10). An older caller without `dailyGoals` gets the default
   goal on every day. my-nest-voc owns the setting and its limits: keep the default in sync with its
   `DAILY_GOAL_DEFAULT_MINUTES`.
+- `actionsToday` and the marked days count tasks, not rows (VBM-998): `ACTION_BATCH_SIZES` rows of a small action make one
+  task (`sr-answer`, `read-aloud` and a checked `grammar-exercise` answer 10, `chat-exchange` and `chat-hint-exchange`
+  5); any other type, also one added later, and an ungraded `grammar-exercise` row (a finished drill or dialogue) is a
+  whole task. `count_units` adds up whole-number parts (`UNITS_PER_TASK` per task) and the day's total is rounded down.
+  The rule covers every day that is read, also past ones. The settings text of front-main and mini-app repeats the 10
+  and the 5.
 - Minutes come from `appUsageMinute` with `uniqExact(minuteTs)`, so duplicate rows count once, also when the bot
   (`platform` = `telegram`), the phone and the desktop send the same minute.
 - Streak = consecutive active days ending today or yesterday, else 0; capped at `STREAK_LOOKBACK_DAYS` (365),
   which is also how far back activity and minutes are read.
-- `accuracy` = `countIf(result = 1) / countIf(result >= 0)` over the current week, `null` with no graded rows.
+- `accuracy` = rows with `result = 1` / rows with `result >= 0` over the current week, `null` with no graded rows.
 - An unknown zone (not in `system.time_zones`, cached per process) silently falls back to `UTC`.
-- Constants: `WEEK_LENGTH_DAYS`, `STREAK_LOOKBACK_DAYS`, `DEFAULT_DAILY_GOAL_MINUTES`, `MIN_DAILY_ACTIONS`, `DEFAULT_TIME_ZONE`, `WEEK_START_MODES`,
-  `DEFAULT_WEEK_START`, table names — all in `app/services/activity_summary.py`.
+- Constants: `WEEK_LENGTH_DAYS`, `STREAK_LOOKBACK_DAYS`, `DEFAULT_DAILY_GOAL_MINUTES`, `MIN_DAILY_ACTIONS`, `ACTION_BATCH_SIZES`,
+  `DEFAULT_BATCH_SIZE`, `UNITS_PER_TASK`, `DEFAULT_TIME_ZONE`, `WEEK_START_MODES`, `DEFAULT_WEEK_START`, table names — all in
+  `app/services/activity_summary.py`.
 
 Schema lives in `ddl/NNN_<table>.sql` (idempotent `CREATE TABLE IF NOT EXISTS`, unqualified names):
 `vocabularySR`, `LikeDislikeStats` (snapshots of the hand-made tables), `appUsageMinute`
@@ -215,7 +222,7 @@ into another's) and `learningActivity` (`MergeTree ORDER BY (externalId, ts)`, `
 `ddl/005_learningActivity_levels.sql` (VBM-585) is an `ALTER TABLE learningActivity ADD COLUMN IF NOT EXISTS` file:
 `materialLevel` and `learnerLevel` (`LowCardinality(String) DEFAULT ''`, CEFR label `A1`..`C2`, `''` = unknown) and
 `score` (`Nullable(UInt8)`, 0–100, `NULL` = not scored). Rows written before it, or without these keys, read `''`,
-`''`, `NULL`. The activity summary ignores these columns and every `activityType`: each row is one action.
+`''`, `NULL`. The activity summary ignores these columns; it reads `activityType` and `result` to count tasks.
 `ddl/006_appUsageMinute_app_section.sql` (VBM-926) adds `app` (`desktop` | `mini-app` | `bot`) and `section` (`home`,
 `reading`, `listening`, `video`, `audio`, `read-aloud`, `dictation`, `writing`, `grammar`, `words`, `chat`, `other`) to
 `appUsageMinute`, both `LowCardinality(String) DEFAULT ''` (`''` = unknown). my-nest-voc owns and checks both lists.

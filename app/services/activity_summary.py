@@ -2,8 +2,9 @@
 Activity summary: streak, local-day activity, practice minutes and accuracy for one user and language.
 
 Calendar math (local day, week start, local midnights) runs in ClickHouse via the caller's IANA zone;
-Python only walks the streak and sums the per-day rows.
+Python turns the rows of a day into tasks, walks the streak and sums the per-day rows.
 """
+import math
 from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -15,8 +16,26 @@ WEEK_LENGTH_DAYS = 7
 STREAK_LOOKBACK_DAYS = 365
 # Practice minutes that mark a day without a stored goal; keep in sync with my-nest-voc DAILY_GOAL_DEFAULT_MINUTES
 DEFAULT_DAILY_GOAL_MINUTES = 10
-# Learning actions a day needs, besides the goal, to be marked
+# Tasks a day needs, besides the goal, to be marked
 MIN_DAILY_ACTIONS = 3
+# Actions that make one task: single answers and phrases, and chat messages.
+# The settings text of front-main and mini-app (settings.dailyGoal.description) repeats the 10 and the 5: keep in sync.
+ANSWER_BATCH_SIZE = 10
+CHAT_BATCH_SIZE = 5
+# Type whose rows are either checked answers (batched) or finished drills and dialogues (one task each)
+GRAMMAR_EXERCISE_TYPE = "grammar-exercise"
+# Batch size per my-nest-voc LearningActivityType value
+ACTION_BATCH_SIZES: Dict[str, int] = {
+    "sr-answer": ANSWER_BATCH_SIZE,
+    "read-aloud": ANSWER_BATCH_SIZE,
+    GRAMMAR_EXERCISE_TYPE: ANSWER_BATCH_SIZE,
+    "chat-exchange": CHAT_BATCH_SIZE,
+    "chat-hint-exchange": CHAT_BATCH_SIZE,
+}
+# Batch size of every other type, also of one added later
+DEFAULT_BATCH_SIZE = 1
+# Whole-number parts of one task, divisible by every batch size, so ten tenths are exactly one task
+UNITS_PER_TASK = math.lcm(*ACTION_BATCH_SIZES.values())
 # Zone used when the caller's zone is unknown to ClickHouse
 DEFAULT_TIME_ZONE = "UTC"
 # toStartOfWeek mode per accepted weekStart value
@@ -34,14 +53,13 @@ CALENDAR_SQL = (
     "toUnixTimestamp(toDateTime(today - {lookback:UInt16}, {tz:String})) AS fromTs"
 )
 
-# Learning actions per local day, with graded / correct counts for accuracy
+# Learning actions per local day, type and result; Python turns them into tasks and accuracy counts
 ACTIVITY_SQL = (
-    "SELECT toDate(ts, {tz:String}) AS day, count() AS actions, "
-    "countIf(result = 1) AS correct, countIf(result >= 0) AS graded "
+    "SELECT toDate(ts, {tz:String}) AS day, activityType, result, count() AS actions "
     f"FROM {LEARNING_ACTIVITY_TABLE} "
     "WHERE externalId = {externalId:Int64} AND languageId = {languageId:Int8} "
     "AND ts >= toDateTime({fromTs:UInt32}) AND ts <= toDateTime({now:UInt32}) "
-    "GROUP BY day"
+    "GROUP BY day, activityType, result"
 )
 
 # Distinct app-usage minutes per local day; uniqExact ignores not-yet-merged duplicate rows
@@ -71,7 +89,9 @@ class Calendar:
 
 @dataclass
 class ActivityDay:
-    """Learning-action counts for one local day."""
+    """
+    Counts for one local day: `actions` is the number of whole tasks, `correct` and `graded` count rows.
+    """
 
     actions: int
     correct: int
@@ -117,13 +137,24 @@ def load_calendar(client: Any, time_zone: str, week_start: str, now_ts: int) -> 
     return Calendar(today=row[0], week_start=row[1], from_ts=row[2])
 
 
+def count_units(activity_type: str, result: int, actions: int) -> int:
+    """
+    Return what `actions` rows of one type and result are worth, in UNITS_PER_TASK parts of a task.
+    An ungraded grammar row is a finished drill or dialogue, so it is a whole task.
+    """
+    # Only checked grammar answers are batched; other types ignore the result
+    is_finished_drill = activity_type == GRAMMAR_EXERCISE_TYPE and result < 0
+    batch_size = DEFAULT_BATCH_SIZE if is_finished_drill else ACTION_BATCH_SIZES.get(activity_type, DEFAULT_BATCH_SIZE)
+    return actions * (UNITS_PER_TASK // batch_size)
+
+
 def fetch_activity_days(
     client: Any, external_id: int, language_id: int, time_zone: str, from_ts: int, now_ts: int
 ) -> Dict[date, ActivityDay]:
     """
-    Read learning-action counts per local day between `from_ts` and `now_ts`.
+    Read the whole tasks and the graded rows per local day between `from_ts` and `now_ts`.
     """
-    # Group the user's actions in this language by local day
+    # Group the user's actions in this language by local day, type and result
     rows = client.query(
         ACTIVITY_SQL,
         parameters={
@@ -134,7 +165,19 @@ def fetch_activity_days(
             "now": now_ts,
         },
     ).result_rows
-    return {row[0]: ActivityDay(actions=row[1], correct=row[2], graded=row[3]) for row in rows}
+
+    # Sum the groups of each day; `actions` holds units until all groups are added
+    days: Dict[date, ActivityDay] = {}
+    for day, activity_type, result, actions in rows:
+        counts = days.setdefault(day, ActivityDay(actions=0, correct=0, graded=0))
+        counts.actions += count_units(activity_type, result, actions)
+        counts.correct += actions if result == 1 else 0
+        counts.graded += actions if result >= 0 else 0
+
+    # Round the total of each day down to whole tasks
+    for counts in days.values():
+        counts.actions //= UNITS_PER_TASK
+    return days
 
 
 def fetch_minute_days(
@@ -171,7 +214,7 @@ def find_marked_days(
     activity: Dict[date, ActivityDay], minutes: Dict[date, int], goals: Sequence[DailyGoal]
 ) -> Set[date]:
     """
-    Return the local days that count for the streak: at least MIN_DAILY_ACTIONS learning actions
+    Return the local days that count for the streak: at least MIN_DAILY_ACTIONS tasks
     and at least that day's goal in practice minutes.
     """
     return {

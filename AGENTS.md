@@ -150,25 +150,33 @@ Main files: @app/proxy.py, @app/routers/tor.py, @app/config.py
 ### 5. Activity Summary and Versioned ClickHouse DDL
 
 `POST /stats/activity-summary` answers "what is this user's streak and practice time" for one
-`(externalId, languageId)` in the caller's IANA time zone. Body: `{externalId, languageId, timeZone, weekStart?}`
-(`weekStart` = `monday` default or `sunday`, anything else 422). Response: `currentStreak`, `activeToday`,
-`last7Days` (7 entries `{date, active, minutes}`, oldest first), `minutesToday`, `minutesThisWeek`, `accuracy`
-and `timeZone` (the zone actually used).
+`(externalId, languageId)` in the caller's IANA time zone. Body: `{externalId, languageId, timeZone, weekStart?,
+dailyGoals?}` (`weekStart` = `monday` default or `sunday`, anything else 422; `dailyGoals` = the user's goal history
+`[{fromDate: 'YYYY-MM-DD', minutes}]` in any order, default empty). Response: `currentStreak`, `activeToday`,
+`last7Days` (7 entries `{date, active, minutes}`, oldest first), `minutesToday`, `goalMinutes`, `actionsToday`,
+`actionsGoal`, `minutesThisWeek`, `accuracy` and `timeZone` (the zone actually used).
 
 All calendar math runs in ClickHouse: one query returns local today, `toStartOfWeek(today, mode)` and the
-local-midnight lower bounds as epoch seconds; the activity and minutes queries group by `toDate(ts, tz)`, so
-00:30 local counts on the local day and DST shifts are handled by the server's tzdata. Python only walks the
-streak and sums days. All SQL uses server-side parameters (`{name:Type}`).
+local-midnight lower bounds as epoch seconds; the activity (also by type and result) and minutes queries group by `toDate(ts, tz)`, so
+00:30 local counts on the local day and DST shifts are handled by the server's tzdata. Python turns
+rows into tasks, walks the streak and sums days. All SQL uses server-side parameters (`{name:Type}`).
 
-- A day is active with ≥ `MIN_DAILY_ACTIONS` (3) `learningActivity` rows **and** at least that day's goal in practice
+- A day is active with ≥ `MIN_DAILY_ACTIONS` (3) tasks **and** at least that day's goal in practice
   minutes (VBM-908; `dailyGoals` in the body, `DEFAULT_DAILY_GOAL_MINUTES` = 10 without it).
+- `actionsToday` and the marked days count tasks, not rows (VBM-998): `ACTION_BATCH_SIZES` rows of a small action make one
+  task (`sr-answer`, `read-aloud` and a checked `grammar-exercise` answer 10, `chat-exchange` and `chat-hint-exchange`
+  5); any other type, also one added later, and an ungraded `grammar-exercise` row (a finished drill or dialogue) is a
+  whole task. `count_units` adds up whole-number parts (`UNITS_PER_TASK` per task) and the day's total is rounded down.
+  The rule covers every day that is read, also past ones. The settings text of front-main and mini-app repeats the 10
+  and the 5.
 - Minutes come from `appUsageMinute` with `uniqExact(minuteTs)`, so duplicate rows count once.
 - Streak = consecutive active days ending today or yesterday, else 0; capped at `STREAK_LOOKBACK_DAYS` (365),
   which is also how far back activity is read.
-- `accuracy` = `countIf(result = 1) / countIf(result >= 0)` over the current week, `null` with no graded rows.
+- `accuracy` = rows with `result = 1` / rows with `result >= 0` over the current week, `null` with no graded rows.
 - An unknown zone (not in `system.time_zones`, cached per process) silently falls back to `UTC`.
-- Constants: `WEEK_LENGTH_DAYS`, `STREAK_LOOKBACK_DAYS`, `DEFAULT_TIME_ZONE`, `WEEK_START_MODES`,
-  `DEFAULT_WEEK_START`, table names — all in `app/services/activity_summary.py`.
+- Constants: `WEEK_LENGTH_DAYS`, `STREAK_LOOKBACK_DAYS`, `DEFAULT_DAILY_GOAL_MINUTES`, `MIN_DAILY_ACTIONS`, `ACTION_BATCH_SIZES`,
+  `DEFAULT_BATCH_SIZE`, `UNITS_PER_TASK`, `DEFAULT_TIME_ZONE`, `WEEK_START_MODES`, `DEFAULT_WEEK_START`, table names — all in
+  `app/services/activity_summary.py`.
 
 Schema lives in `ddl/NNN_<table>.sql` (idempotent `CREATE TABLE IF NOT EXISTS`, unqualified names):
 `vocabularySR`, `LikeDislikeStats` (snapshots of the hand-made tables), `appUsageMinute`
