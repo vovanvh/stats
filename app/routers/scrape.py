@@ -6,9 +6,9 @@ import time
 import base64
 from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeout
 from playwright_stealth import Stealth
-from readability import Document
 from lxml import html as lxml_html
 from app.proxy import get_playwright_proxy, rotate_session
+from app.services.page_content import extract_main_content
 
 router = APIRouter(tags=["scraping"])
 
@@ -77,20 +77,6 @@ def extract_metadata_from_html(html_content: str) -> ScrapeMetadata:
     except Exception as e:
         print(f"[SCRAPE] Error extracting metadata: {e}")
         return ScrapeMetadata()
-
-
-def extract_main_content(html_content: str) -> Optional[str]:
-    """Extract main readable content using Mozilla's Readability algorithm"""
-    try:
-        doc = Document(html_content)
-        summary_html = doc.summary()
-        tree = lxml_html.fromstring(summary_html)
-        text = tree.text_content()
-        lines = [line.strip() for line in text.splitlines() if line.strip()]
-        return '\n'.join(lines)
-    except Exception as e:
-        print(f"[SCRAPE] Error extracting main content: {e}")
-        return None
 
 
 async def _perform_scrape_attempt(
