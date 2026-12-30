@@ -54,10 +54,17 @@ the MediaWiki site notice (`SITE_NOTICE_IDS`, the Wikipedia donation appeal) and
 without notice blocks (dialogs, `NOTICE_TOKENS` in an id or class) and wins when the old text came from such a block; else the
 longest `main` / `article` / `role=main` / `itemprop=articleBody` element is read, unless the old text lies in one of them
 (a real short article). A replacement needs `MAIN_TEXT_MIN_GAIN` (2) times more text outside links, so a menu never wins,
-and reader comments are never a candidate. Nothing better, or an error in the checks: the Readability text stays. The full
+and reader comments are never a candidate; a block named like a discussion that holds the main text is the article and stays
+(VBM-984). Nothing better, or an error in the checks: the Readability text stays. The full
 page text is never returned as the main text. An appeal inside the article element under an unknown name is not found.
+It runs in a thread (`asyncio.to_thread`), because one page may need up to 3 Readability runs.
 
-Tests: `tests/test_page_content.py` (saved pages, no network).
+The reply also reports what the site answered (VBM-984): `statusCode` and `challengeHeader` (`"name: value"` of
+`cf-mitigated` or `x-amzn-waf-action`) of the last document response of the main frame, both null when unknown. This
+service only reports: a page answered with 403 is returned after one attempt, without a retry or a new exit IP, and
+my-nest-voc decides whether it is a bot check (`src/modules/shared/scraper/bot-check.ts`).
+
+Tests: `tests/test_page_content.py` (saved pages, no network), `tests/test_scrape.py` (stubbed Playwright).
 
 Main files: @app/routers/scrape.py, @app/services/page_content.py, @app/proxy.py
 

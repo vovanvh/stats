@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `GET /scrape`: `statusCode` and `challengeHeader`, what the site answered for the page itself; my-nest-voc recognises a bot-check page with them (VBM-984).
 - `appUsageMinute.app` and `appUsageMinute.section` (`ddl/006_appUsageMinute_app_section.sql`): the app and the section a minute came from, `''` = unknown (VBM-926).
 - `POST /stats/activity-summary`: a day is active with the daily goal reached (`dailyGoals` history, default 10 minutes) and at least 3 learning actions; new `goalMinutes`, `actionsToday`, `actionsGoal` (VBM-908).
 - `POST /stats/activity-summary`: streak, last 7 local days, minutes today / this week and weekly accuracy per user, language and IANA time zone (VBM-244).
@@ -15,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tests/test_activity_summary.py`, gated real-ClickHouse suite `tests/integration/` (`STATS_IT=1`) and `docs/testing.md` (VBM-244).
 
 ### Fixed
+- `GET /scrape`: the main text is extracted in a thread, so a large page does not block other requests; a short article whose block is named like comments is not replaced by a longer teaser (VBM-984).
 - `GET /scrape`: `mainContent` is the article, not the Wikipedia donation appeal or another banner; a main text much shorter than the page is checked first (`app/services/page_content.py`, VBM-982).
 - `appUsageMinute` sorting key is now `(externalId, languageId, minuteTs)`; the old `(externalId, minuteTs)` key let a merge drop one language's minute when two languages shared it. Existing tables must be dropped and re-created (VBM-244).
 - `scripts/apply_ddl.py` fails when a live table's sorting key differs from its `ddl/` file (VBM-244).

@@ -71,8 +71,10 @@ def _find_better_text(html_content: str, main_text: str) -> Optional[str]:
     if len(_squash(main_text)) >= MAIN_TEXT_MIN_SHARE * len(_visible_text(tree)):
         return None
 
-    # A discussion is often longer than a short article, so it is never a candidate
-    _drop_blocks(tree, _is_comment_block)
+    # A discussion is often longer than a short article, so it is never a candidate; a block that holds the main text
+    # is the article itself, only named like a discussion
+    line = _longest_line(main_text)
+    _drop_blocks(tree, lambda block: _is_comment_block(block) and not (line and line in _visible_text(block)))
     return _text_without_notices(tree, main_text) or _text_of_main_region(tree, main_text)
 
 
@@ -141,9 +143,19 @@ def _lines_of(tree: lxml_html.HtmlElement) -> str:
 
 
 def _drop_blocks(tree: lxml_html.HtmlElement, is_block: Callable[[lxml_html.HtmlElement], bool]) -> bool:
-    """Removes every matching element from the tree; answers whether anything was removed."""
+    """
+    Removes every matching element from the tree; answers whether anything was removed.
+    A block goes with all it holds, so nothing inside it is checked: a deep discussion is read once.
+    """
     # Collected first: the tree must not change while it is walked
-    blocks: List[lxml_html.HtmlElement] = [element for element in tree.iter(etree.Element) if is_block(element)]
+    blocks: List[lxml_html.HtmlElement] = []
+    waiting: List[lxml_html.HtmlElement] = [tree]
+    while waiting:
+        element = waiting.pop()
+        if is_block(element):
+            blocks.append(element)
+        else:
+            waiting.extend(element.iterchildren(etree.Element, reversed=True))
     for block in blocks:
         _drop(block)
     return bool(blocks)

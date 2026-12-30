@@ -26,9 +26,20 @@ to prove it is idempotent) and drops the database afterwards; the upgrade case d
 - The Wikipedia article without the appeal, a news page, a blog page, a short article and a short article with a comment thread give exactly the text of plain Readability.
 - A short article below `MAIN_TEXT_MIN_SHARE` keeps its text, without menu, footer and comments: in `<article>`, without it, next to a long comment thread.
 - A short post in a block named `paywall` is not replaced by the comments or the menu.
+- A comment thread that is the only `<article>` of the page never replaces a short post.
+- A short article whose own block is named like comments (class or id) is not replaced by a longer teaser.
+- Comments nested in each other are read once, at the outermost one.
 - A page wrapper named after its banner is not removed.
 - An error in the checks keeps the Readability text.
 - Empty or broken HTML does not raise; an XML declaration does not stop the checks.
+
+### `tests/test_scrape.py` — `GET /scrape` (stubbed Playwright, no browser, no network)
+- `statusCode` and `challengeHeader` come from the last document response of the main frame: a normal page, a Cloudflare and an AWS check, a redirect, a check that passed by itself; both null without a document response.
+- A response of an iframe, of a sub-resource, or one that cannot be read is ignored.
+- A 403 page is returned after one attempt, without a new exit IP.
+- A timeout is still retried `_MAX_SCRAPE_ATTEMPTS` times with a new exit IP and ends as a 504.
+- The main text is extracted off the event loop.
+- `extract_main_content` gives the same texts in parallel threads as one by one.
 
 ### `tests/test_stats.py` — `POST /stats/`
 - `LikeDislikeStats` and `vocabularySR` rows are inserted with sorted columns.
