@@ -52,16 +52,21 @@ The main text (`mainContent`) comes from `extract_main_content` in `app/services
 the MediaWiki site notice (`SITE_NOTICE_IDS`, the Wikipedia donation appeal) and runs Readability. A text of at least
 `MAIN_TEXT_MIN_SHARE` (0.2) of the visible page text is trusted. A shorter one is checked: first Readability runs again
 without notice blocks (dialogs, `NOTICE_TOKENS` in an id or class) and wins when the old text came from such a block; then the
-text is checked against the part the page marks as main (`main` / `article` / `role=main` / `itemprop=articleBody`). It stays
-when it holds at least one paragraph of that part (a real short article). A line beside the article ("From Wikipedia, the free
-encyclopedia", a menu line) does not: the lowest element with at least `ARTICLE_MIN_PARAGRAPH_SHARE` (0.8) of the paragraphs is
-taken, without menus, wiki boxes (`SIDE_TAGS`, `SIDE_ROLES`, `SIDE_TOKENS`) and teaser articles. A replacement needs
-`MAIN_TEXT_MIN_GAIN` (2) times more text, or only more text when the old one is a menu line or lies outside `<main>`. Link text
-does not count for Readability results, so a menu never wins,
+text is checked against the part the page marks as main (`main` / `article` / `role=main` / `itemprop=articleBody`), read
+without menus, wiki boxes, hidden parts (`SIDE_TAGS`, `SIDE_ROLES`, `SIDE_TOKENS`) and teaser articles. It stays when it is the
+article (`_holds_article`): it holds a whole paragraph that reads as text (ends like a sentence, or `TEXT_LINE_MIN_LENGTH`), or,
+for a post without `<p>`, such a line that is not a heading, a caption or a source. A line found only inside a paragraph proves
+nothing: the first sentence often repeats the page title. In a wiki article (`mw-parser-output`) the text needs
+`ARTICLE_MIN_PARAGRAPH_SHARE` (0.8) of the paragraphs; elsewhere it is a piece when it has less than half of the paragraphs right
+beside its own. Otherwise the wiki article, or the lowest element with 0.8 of the paragraphs, is taken. The size it needs:
+`MAIN_TEXT_MIN_GAIN` (2) times more text outside links; only more text when the old one is a menu line, a title or a source; at
+least half of the old one for a wiki article or when the old one lies outside `<main>`. `_TextIndex` reads a tree once, so nested
+blocks cost linear time. Link text does not count for Readability results, so a menu never wins,
 and reader comments are never a candidate; a block named like a discussion that holds the main text is the article and stays
 (VBM-984). Nothing better, or an error in the checks: the Readability text stays. The full
-page text is never returned as the main text. An appeal inside the article element under an unknown name is not found, and one
-outside it stays when it is longer than the article; a main text that is only a part of a long article is kept.
+page text is never returned as the main text. An appeal under an unknown name is not found inside the article
+element, and one outside `<main>` stays when it is more than twice as long as the article; a main text of at least 0.2 of the
+page that is only a part of a long article is kept. A page without a marked main part is checked for notices only.
 It runs in a thread (`asyncio.to_thread`), because one page may need up to 3 Readability runs.
 
 The reply also reports what the site answered (VBM-984): `statusCode` and `challengeHeader` (`"name: value"` of

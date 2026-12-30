@@ -28,9 +28,18 @@ to prove it is idempotent) and drops the database afterwards; the upgrade case d
 - A short post in a block named `paywall` is not replaced by the comments or the menu.
 - A comment thread that is the only `<article>` of the page never replaces a short post.
 - A short article whose own block is named like comments (class or id) is not replaced by a longer teaser.
-- Comments nested in each other are read once, at the outermost one.
+- Comments nested in each other are not taken for the article.
+- Nested `banner` or `comment` blocks do not multiply the work (characters read are counted, no timing).
 - A page wrapper named after its banner is not removed.
 - Six saved short Wikipedia articles, for which Readability gives "From Wikipedia, the free encyclopedia" or a line of the appearance menu: the text is the article, without menus, facts box and link boxes; with the appeal (site notice, named block, unknown container) it is the same text.
+- Two saved Wikipedia articles whose wrong text was the title (the first sentence repeats it) or one paragraph of several sections: the text is the article.
+- A title in a heading, plain element, paragraph, page header or caption is not the article, although the first sentence repeats it; a sentence in a heading, caption or list of sources is not either.
+- A wiki article is taken whole instead of a box, one section or a line left out of the print; an article that is only a list is found, and coordinates marked like an article are not taken.
+- One paragraph of an article is replaced by the article when most paragraphs right beside it are missing.
+- Side parts (each role of `SIDE_ROLES`), `hidden` parts and teaser articles are left out; an answer of Readability taken from a side part is refused.
+- Text outside `<main>` is replaced by the article, unless it is more than twice as long.
+- A short post without `<p>` (text, line breaks, list) is not replaced by longer paragraphs beside it.
+- Which lines read as text: a sentence in several scripts, also before quotes and source marks, or a long line.
 - A short post in `<main>` next to teaser articles or longer text stays, also without a paragraph and in a block named `paywall`; text beside it must be clearly longer.
 - One `<article>` below a stray line is the article; a menu line is replaced by any longer article and stays when nothing is longer.
 - An article in several blocks is taken whole; neighbour blocks without a line break become separate lines.

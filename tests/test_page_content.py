@@ -142,21 +142,15 @@ def test_short_article_named_like_comments_is_not_replaced_by_a_longer_teaser(bl
     assert "how the old bridge was built" not in text
 
 
-def test_nested_comments_are_read_once(monkeypatch):
+def test_nested_comments_are_not_taken_for_the_article():
     # A discussion where every answer lies inside the comment it answers
     depth = 100
     thread = "".join(f'<div class="comment"><p>Reader {i} writes a long answer.</p>' for i in range(depth)) + "</div>" * depth
     html = load("short_article.html").replace("</article>", f"</article>{thread}", 1)
-    read = []
-    visible_text = page_content._visible_text
-    monkeypatch.setattr(page_content, "_visible_text", lambda element: read.append(element) or visible_text(element))
 
     text = extract_main_content(html)
-
     assert "The town library opens at noon this Friday" in text
     assert "writes a long answer" not in text
-    # Only the outermost comment is read
-    assert len([element for element in read if element.get("class") == "comment"]) == 1
 
 
 def test_page_wrapper_named_after_its_banner_is_not_removed(clean_article_text):
@@ -217,6 +211,29 @@ def test_short_wikipedia_article_with_the_appeal_gives_the_same_text(name, first
 
     assert APPEAL_MARK in plain_readability(with_appeal)
     assert extract_main_content(with_appeal) == extract_main_content(html)
+
+
+# Saved Wikipedia articles whose first sentence or a single paragraph hid the fault: file, start of the wrong text
+# without the checks, first sentence, a later line
+WIKIPEDIA_PIECES = [
+    pytest.param(
+        "wikipedia_warszawa_rakowiec.html", "Toggle the table of contents\nWarszawa Rakowiec railway station",
+        "Warszawa Rakowiec railway station is a railway station", "References", id="title repeated by the first sentence",
+    ),
+    pytest.param(
+        "wikipedia_limburg.html", "Z Wikipedii, wolnej encyklopedii\nW mieście rozwinął się",
+        "Limburg an der Lahn, Limburg a.d. Lahn – miasto", "W mieście rozwinął się przemysł", id="one paragraph of several sections",
+    ),
+]
+
+
+@pytest.mark.parametrize("name, wrong_start, first_sentence, later_line", WIKIPEDIA_PIECES)
+def test_title_or_piece_of_a_wikipedia_article_is_replaced_by_the_article(name, wrong_start, first_sentence, later_line):
+    html = load(name)
+    assert plain_readability(html).startswith(wrong_start)
+
+    text = extract_main_content(html)
+    assert first_sentence in text and later_line in text
 
 
 def page_with_main(content: str) -> str:
@@ -295,3 +312,157 @@ def test_neighbour_blocks_without_a_line_break_are_separate_lines():
 
     text = page_content._text_of_main_region(page_content._parse(html), "Library news")
     assert text == f"Opening hours\n{SHORT_POST}\nMonday\nFriday"
+
+
+# Longer than a menu line, but no sentence and shorter than the article
+TITLE = "The town library of the old river quarter"
+ARTICLE_START = f"{TITLE} was built in 1902 and stands beside the bridge."
+
+
+@pytest.mark.parametrize("title", [
+    pytest.param(f"<h1>{TITLE}</h1>", id="heading"),
+    pytest.param(f'<div class="title">{TITLE}</div>', id="plain element"),
+    pytest.param(f"<p>{TITLE}</p>", id="paragraph"),
+    pytest.param(f'<header><span id="firstHeading">{TITLE}</span></header>', id="page header"),
+    pytest.param(f"<figure><figcaption>{TITLE}</figcaption></figure>", id="caption"),
+])
+def test_title_repeated_by_the_first_sentence_is_not_the_article(title):
+    html = page_with_main(f"{title}<div><p>{ARTICLE_START}</p><p>{TEASER}</p></div>")
+
+    text = page_content._text_of_main_region(page_content._parse(html), TITLE)
+    assert ARTICLE_START in text and TEASER.strip() in text
+
+
+@pytest.mark.parametrize("label", [
+    pytest.param("<h1>Who built the town library?</h1>", id="heading"),
+    pytest.param("<figure><figcaption>Who built the town library?</figcaption></figure>", id="caption"),
+    pytest.param('<ol class="references"><li>Who built the town library?</li></ol>', id="source"),
+])
+def test_sentence_in_a_heading_caption_or_source_is_not_the_article(label):
+    # Even an article that is only a little longer wins
+    html = page_with_main(f"{label}<div><p>Nobody knows who built it today.</p></div>")
+
+    text = page_content._text_of_main_region(page_content._parse(html), "Who built the town library?")
+    assert "Nobody knows who built it today." in text
+
+
+@pytest.mark.parametrize("post", [
+    pytest.param(f'<div class="post content">{SHORT_POST} {SHORT_POST}</div>', id="plain text"),
+    pytest.param(f'<div class="post content">{SHORT_POST}<br><br>{SHORT_POST}</div>', id="line breaks"),
+    pytest.param(f'<div class="post content"><ul><li>{SHORT_POST}</li><li>{SHORT_POST}</li></ul></div>', id="list"),
+])
+def test_short_post_without_paragraphs_is_not_replaced_by_longer_paragraphs_beside_it(post):
+    html = page_with_main(f'{post}<div class="related"><p>{TEASER}</p></div>')
+    assert "town library" in plain_readability(html)
+
+    assert extract_main_content(html) == plain_readability(html)
+
+
+def test_one_of_many_paragraphs_is_replaced_by_the_article_they_stand_in():
+    # Only paragraphs right beside it count; the same text in another block may be a teaser
+    paragraphs = f"<p>{SHORT_POST}</p><p>{TEASER}</p><p>{ARTICLE_START}</p>"
+    text = page_content._text_of_main_region(page_content._parse(page_with_main(f"<div>{paragraphs}</div>")), SHORT_POST)
+
+    assert text == f"{SHORT_POST}\n{TEASER.strip()}\n{ARTICLE_START}"
+
+
+def wiki_article(content: str) -> str:
+    """A page of a wiki with the given article."""
+    return page_with_main(f'<h1>Glis</h1><div class="mw-body-content"><div class="mw-content-ltr mw-parser-output">{content}</div></div>')
+
+
+@pytest.mark.parametrize("line, content", [
+    pytest.param("Wikimedia Commons has media related to Glis.", "<div>Wikimedia Commons has media related to Glis.</div>", id="box in the article"),
+    pytest.param("Glis fossils were found in many places of Europe.", "<section><p>Glis fossils were found in many places of Europe.</p></section>", id="one section"),
+    pytest.param("From Wikipedia, the free encyclopedia.", '<div class="noprint">From Wikipedia, the free encyclopedia.</div>', id="line left out of the print"),
+])
+def test_wiki_article_is_taken_whole(line, content):
+    html = wiki_article(f"<section><p>Glis is a genus of rodent.</p></section>{content}<section><p>It has one living species.</p></section>")
+
+    text = page_content._text_of_main_region(page_content._parse(html), line)
+    assert text.startswith("Glis is a genus of rodent.") and text.endswith("It has one living species.")
+    assert "noprint" not in content or line not in text
+
+
+def test_coordinates_marked_like_a_wiki_article_are_not_taken():
+    # Longer than the only sentence of the article
+    coordinates = f'<div class="mw-parser-output">Coordinates: {"38.4206 N, 121.5272 W; " * 4}</div>'
+    html = wiki_article("<p>Clarksburg is a place in Yolo County.</p>").replace("<h1>", f"{coordinates}<h1>")
+
+    text = page_content._text_of_main_region(page_content._parse(html), "From Wikipedia, the free encyclopedia")
+    assert text == "Clarksburg is a place in Yolo County."
+
+
+def test_wiki_article_that_is_only_a_list_is_found():
+    html = wiki_article("<ul><li>Glis, a genus of rodent</li><li>Glis, a river in Switzerland</li></ul>")
+
+    text = page_content._text_of_main_region(page_content._parse(html), "From Wikipedia, the free encyclopedia")
+    assert text == "Glis, a genus of rodent\nGlis, a river in Switzerland"
+
+
+@pytest.mark.parametrize("attribute", [
+    *(pytest.param(f'role="{role}"', id=role) for role in sorted(page_content.SIDE_ROLES)),
+    pytest.param("hidden", id="hidden"),
+])
+def test_side_and_hidden_parts_are_left_out_of_the_article(attribute):
+    html = page_with_main(f"<div>Library news</div><div><p>{SHORT_POST}</p></div><div {attribute}><p>{TEASER}</p></div>")
+
+    assert page_content._text_of_main_region(page_content._parse(html), "Library news") == SHORT_POST
+
+
+def test_answer_of_readability_from_a_side_part_is_not_taken():
+    # Readability likes the long text of the <aside>; the article is the short text beside it
+    aside = f'<aside><div class="article content">{f"<p>{TEASER}, {TEASER}</p>" * 4}</div></aside>'
+    main = f'{aside}<div class="menu"><div><p>{SHORT_POST}</p></div></div>'
+    html = page_with_main(main).replace("<main>", "<div>You are reading page 7 of this site</div><main>")
+    assert "how the old bridge was built" in plain_readability(f"<html><body><main>{main}</main></body></html>")
+
+    assert page_content._text_of_main_region(page_content._parse(html), "You are reading page 7 of this site") == SHORT_POST
+
+
+@pytest.mark.parametrize("name", ["banner", "comment"])
+def test_nested_blocks_do_not_multiply_the_work(name, monkeypatch):
+    # All text that is read, counted instead of timed: the same page with deeper nesting must not cost more
+    line = "A stray line beside the article of this page"
+    squash = page_content._squash
+
+    def characters_read(depth: int) -> int:
+        blocks = f'<div class="{name}">' * depth + f"<div>{line}</div>" + f"<div><p>{TEASER}</p></div>" * 50 + "</div>" * depth
+        read = []
+        monkeypatch.setattr(page_content, "_squash", lambda text: read.append(len(text)) or squash(text))
+        page_content._find_better_text(page_with_main(blocks), line)
+        return sum(read)
+
+    assert characters_read(depth=200) < 1.5 * characters_read(depth=2)
+
+
+@pytest.mark.parametrize("line, is_text", [
+    ("Closed today.", True),
+    ("本日休館。", True),
+    ("He said: “Closed.”[1][2]", True),
+    ("x" * page_content.TEXT_LINE_MIN_LENGTH, True),
+    ("From Wikipedia, the free encyclopedia", False),
+    ("By John Smith, 3 March", False),
+    ("", False),
+])
+def test_a_line_that_reads_as_text(line, is_text):
+    assert page_content._reads_as_text(page_content._squash(line)) is is_text
+
+
+def test_teaser_articles_are_left_out_of_the_article():
+    teasers = f"<article><p>{TEASER}</p></article>" * 3
+    html = page_with_main(f"<div>Library news</div><div><p>{SHORT_POST}</p></div>{teasers}")
+
+    assert page_content._text_of_main_region(page_content._parse(html), "Library news") == SHORT_POST
+
+
+@pytest.mark.parametrize("share, is_replaced", [
+    pytest.param(1.5, True, id="a little longer than the article"),
+    pytest.param(3, False, id="much longer than the article"),
+])
+def test_text_outside_main_is_replaced_by_a_shorter_article(share, is_replaced):
+    notice = f"{'Please help us, dear reader. ' * 20}"[:int(share * len(SHORT_POST))]
+    html = page_with_main(f"<div><p>{SHORT_POST}</p></div>").replace("<main>", f"<div>{notice}</div><main>")
+
+    text = page_content._text_of_main_region(page_content._parse(html), notice)
+    assert text == (SHORT_POST if is_replaced else None)
