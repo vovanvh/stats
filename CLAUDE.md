@@ -48,7 +48,18 @@ timed out) or 503 (all proxy failures). Note the worst-case latency is `_MAX_SCR
 (up to ~90s with the 30000ms default), and because the session ID is global, rotation during one request
 also changes the exit IP for concurrent requests.
 
-Main files: @app/routers/scrape.py, @app/proxy.py
+The main text (`mainContent`) comes from `extract_main_content` in `app/services/page_content.py` (VBM-982). It removes
+the MediaWiki site notice (`SITE_NOTICE_IDS`, the Wikipedia donation appeal) and runs Readability. A text of at least
+`MAIN_TEXT_MIN_SHARE` (0.2) of the visible page text is trusted. A shorter one is checked: first Readability runs again
+without notice blocks (dialogs, `NOTICE_TOKENS` in an id or class) and wins when the old text came from such a block; else the
+longest `main` / `article` / `role=main` / `itemprop=articleBody` element is read, unless the old text lies in one of them
+(a real short article). A replacement needs `MAIN_TEXT_MIN_GAIN` (2) times more text outside links, so a menu never wins,
+and reader comments are never a candidate. Nothing better, or an error in the checks: the Readability text stays. The full
+page text is never returned as the main text. An appeal inside the article element under an unknown name is not found.
+
+Tests: `tests/test_page_content.py` (saved pages, no network).
+
+Main files: @app/routers/scrape.py, @app/services/page_content.py, @app/proxy.py
 
 ---
 

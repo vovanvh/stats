@@ -20,6 +20,16 @@ to prove it is idempotent) and drops the database afterwards; the upgrade case d
 
 ## Suites
 
+### `tests/test_page_content.py` — main text of a scraped page (saved pages in `tests/fixtures/scrape/`, no network)
+- A saved Wikipedia article with a simulated donation appeal (in `#siteNotice`, a named notice block, a dialog, an unknown container) gives exactly the article; Readability alone gives the appeal.
+- The same with a named notice block on a page without `<main>` or `role="main"`.
+- The Wikipedia article without the appeal, a news page, a blog page, a short article and a short article with a comment thread give exactly the text of plain Readability.
+- A short article below `MAIN_TEXT_MIN_SHARE` keeps its text, without menu, footer and comments: in `<article>`, without it, next to a long comment thread.
+- A short post in a block named `paywall` is not replaced by the comments or the menu.
+- A page wrapper named after its banner is not removed.
+- An error in the checks keeps the Readability text.
+- Empty or broken HTML does not raise; an XML declaration does not stop the checks.
+
 ### `tests/test_stats.py` — `POST /stats/`
 - `LikeDislikeStats` and `vocabularySR` rows are inserted with sorted columns.
 - Arbitrary table and column names are accepted; the table name is stripped.
