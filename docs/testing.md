@@ -30,6 +30,10 @@ to prove it is idempotent) and drops the database afterwards; the upgrade case d
 - A short article whose own block is named like comments (class or id) is not replaced by a longer teaser.
 - Comments nested in each other are read once, at the outermost one.
 - A page wrapper named after its banner is not removed.
+- Six saved short Wikipedia articles, for which Readability gives "From Wikipedia, the free encyclopedia" or a line of the appearance menu: the text is the article, without menus, facts box and link boxes; with the appeal (site notice, named block, unknown container) it is the same text.
+- A short post in `<main>` next to teaser articles or longer text stays, also without a paragraph and in a block named `paywall`; text beside it must be clearly longer.
+- One `<article>` below a stray line is the article; a menu line is replaced by any longer article and stays when nothing is longer.
+- An article in several blocks is taken whole; neighbour blocks without a line break become separate lines.
 - An error in the checks keeps the Readability text.
 - Empty or broken HTML does not raise; an XML declaration does not stop the checks.
 

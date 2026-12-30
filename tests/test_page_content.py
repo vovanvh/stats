@@ -18,6 +18,20 @@ EMPTY_SITE_NOTICE = '<div id="siteNotice"><!-- CentralNotice --></div>'
 APPEAL_MARK = "simulated donation appeal"
 
 
+# Lines Readability takes for the text of a short Wikipedia article (VBM-982)
+LINES_BESIDE_ARTICLE = ("From Wikipedia, the free encyclopedia", "The content is as wide as possible")
+
+# Saved short Wikipedia articles: file, first sentence, a later line
+SHORT_WIKIPEDIA_PAGES = [
+    pytest.param("wikipedia_glis.html", "Glis is a genus of rodent", "Only one species, Glis sackdillingensis", id="Glis"),
+    pytest.param("wikipedia_graphiurus.html", "The African dormice (genus Graphiurus)", "Woodland dormouse, Graphiurus murinus", id="Graphiurus"),
+    pytest.param("wikipedia_eliomys.html", "Eliomys (Ancient Greek", "Maghreb garden dormouse, Eliomys munbyanus", id="Eliomys"),
+    pytest.param("wikipedia_dryomys.html", "Dryomys is a genus of dormouse", "Dryomys nitedula", id="Dryomys"),
+    pytest.param("wikipedia_desert_dormouse.html", "The desert dormouse (Selevinia betpakdalaensis)", "It hibernates during the coldest months", id="Desert dormouse"),
+    pytest.param("wikipedia_ciechanowczyk.html", "Ciechanowczyk", "is a village in the administrative district", id="line of a menu"),
+]
+
+
 def load(name: str) -> str:
     """Reads one saved page."""
     return (FIXTURES / name).read_text(encoding="utf-8")
@@ -174,3 +188,110 @@ def test_xml_declaration_does_not_stop_the_checks(clean_article_text):
     html = '<?xml version="1.0" encoding="utf-8"?>' + article_with_appeal('<div id="siteNotice">', "</div>")
 
     assert extract_main_content(html) == clean_article_text
+
+
+@pytest.mark.parametrize("name, first_sentence, later_line", SHORT_WIKIPEDIA_PAGES)
+def test_short_wikipedia_article_is_not_replaced_by_a_line_beside_it(name, first_sentence, later_line):
+    html = load(name)
+
+    # The fault itself: Readability alone takes a line that lies inside <main>, but beside the article
+    assert plain_readability(html).startswith(LINES_BESIDE_ARTICLE)
+
+    text = extract_main_content(html)
+    assert first_sentence in text and later_line in text
+    # Neither the lines beside the article, nor its menus, facts box and link boxes
+    for foreign in (*LINES_BESIDE_ARTICLE, "Main page", "Appearance", "Scientific classification", "Privacy policy", "Wikidata: "):
+        assert foreign not in text
+
+
+@pytest.mark.parametrize("opening, closing", [
+    pytest.param('<div id="siteNotice">', "</div>", id="site notice"),
+    pytest.param('<div class="fundraising-box">', "</div>", id="named notice block"),
+    pytest.param('<div id="xyz">', "</div>", id="unknown container"),
+])
+@pytest.mark.parametrize("name, first_sentence, later_line", SHORT_WIKIPEDIA_PAGES)
+def test_short_wikipedia_article_with_the_appeal_gives_the_same_text(name, first_sentence, later_line, opening, closing):
+    html = load(name)
+    assert EMPTY_SITE_NOTICE in html
+    with_appeal = html.replace(EMPTY_SITE_NOTICE, f"{opening}{load('wikipedia_appeal.html')}{closing}")
+
+    assert APPEAL_MARK in plain_readability(with_appeal)
+    assert extract_main_content(with_appeal) == extract_main_content(html)
+
+
+def page_with_main(content: str) -> str:
+    """A page with a big menu, a footer and the given content of <main>."""
+    menu = "".join(f'<li><a href="#">Section {i}: news and reports</a></li>' for i in range(60))
+    return (
+        f"<html><body><nav><ul>{menu}</ul></nav><main>{content}</main>"
+        "<footer><p>Footer text with the address and the phone number of the site.</p></footer></body></html>"
+    )
+
+
+SHORT_POST = "The town library opens at noon this Friday, because the heating is being repaired."
+TEASER = "Another story of this site tells at length how the old bridge was built, and who paid for it. " * 5
+
+
+def test_short_post_without_paragraphs_is_not_replaced_by_teaser_articles():
+    teasers = f"<article><p>{TEASER}</p></article>" * 3
+    html = page_with_main(f'<div class="content"><div>{SHORT_POST}</div></div>{teasers}')
+
+    assert page_content._text_of_main_region(page_content._parse(html), SHORT_POST) is None
+
+
+def test_short_post_named_like_a_notice_is_not_replaced_by_longer_text_beside_it():
+    html = page_with_main(f'<div class="post paywall"><p>{SHORT_POST}</p></div><div class="related"><p>{TEASER}</p></div>')
+
+    assert page_content._text_of_main_region(page_content._parse(html), SHORT_POST) is None
+
+
+def test_short_post_with_a_paragraph_is_not_replaced_by_longer_text_beside_it():
+    # Both lie in the same <main>, and Readability takes the post
+    html = page_with_main(
+        f'<div class="article-content"><p>{SHORT_POST}</p></div><div class="related"><div><p>{TEASER}</p></div></div>'
+    )
+    assert plain_readability(html) == SHORT_POST
+
+    assert extract_main_content(html) == SHORT_POST
+
+
+def test_single_article_wins_over_a_line_above_it():
+    # One <article> beside the line is the article itself, not a teaser
+    html = page_with_main(f'<div class="main-content"><div>You are reading page 7 of this site</div></div><article><p>{TEASER}</p></article>')
+    article = page_content._text_of_main_region(page_content._parse(html), "You are reading page 7 of this site")
+
+    assert article == TEASER.strip()
+
+
+@pytest.mark.parametrize("post, is_replaced", [
+    pytest.param(SHORT_POST, True, id="article longer than the menu line"),
+    pytest.param("Closed today.", False, id="nothing longer"),
+])
+def test_menu_line_is_replaced_by_any_longer_article(post, is_replaced):
+    line = "This page always uses the small font size of your browser."
+    html = page_with_main(f"<nav><p>{line}</p></nav><section><p>{post}</p></section>")
+
+    assert page_content._text_of_main_region(page_content._parse(html), line) == (post if is_replaced else None)
+
+
+def test_short_text_without_paragraphs_needs_a_clearly_longer_article():
+    # The line lies in the page body itself, so a little longer text beside it proves nothing
+    html = page_with_main(f"<div>{SHORT_POST}</div><div><p>{SHORT_POST[::-1]} One more line.</p></div>")
+
+    assert page_content._text_of_main_region(page_content._parse(html), SHORT_POST) is None
+
+
+def test_article_in_several_blocks_is_taken_whole():
+    first, second = f"First part. {TEASER}", f"Second part. {SHORT_POST}"
+    html = page_with_main(f"<div>Library news</div><div><div><p>{first}</p><p>{first}</p></div><div><p>{second * 4}</p></div></div>")
+
+    text = page_content._text_of_main_region(page_content._parse(html), "Library news")
+    assert text.startswith("First part.") and "Second part." in text
+
+
+def test_neighbour_blocks_without_a_line_break_are_separate_lines():
+    blocks = f"<h2>Opening hours</h2><p>{SHORT_POST}</p><ul><li>Monday</li><li>Friday</li></ul>"
+    html = page_with_main(f"<div>Library news</div><div>{blocks}</div>")
+
+    text = page_content._text_of_main_region(page_content._parse(html), "Library news")
+    assert text == f"Opening hours\n{SHORT_POST}\nMonday\nFriday"

@@ -51,12 +51,17 @@ also changes the exit IP for concurrent requests.
 The main text (`mainContent`) comes from `extract_main_content` in `app/services/page_content.py` (VBM-982). It removes
 the MediaWiki site notice (`SITE_NOTICE_IDS`, the Wikipedia donation appeal) and runs Readability. A text of at least
 `MAIN_TEXT_MIN_SHARE` (0.2) of the visible page text is trusted. A shorter one is checked: first Readability runs again
-without notice blocks (dialogs, `NOTICE_TOKENS` in an id or class) and wins when the old text came from such a block; else the
-longest `main` / `article` / `role=main` / `itemprop=articleBody` element is read, unless the old text lies in one of them
-(a real short article). A replacement needs `MAIN_TEXT_MIN_GAIN` (2) times more text outside links, so a menu never wins,
+without notice blocks (dialogs, `NOTICE_TOKENS` in an id or class) and wins when the old text came from such a block; then the
+text is checked against the part the page marks as main (`main` / `article` / `role=main` / `itemprop=articleBody`). It stays
+when it holds at least one paragraph of that part (a real short article). A line beside the article ("From Wikipedia, the free
+encyclopedia", a menu line) does not: the lowest element with at least `ARTICLE_MIN_PARAGRAPH_SHARE` (0.8) of the paragraphs is
+taken, without menus, wiki boxes (`SIDE_TAGS`, `SIDE_ROLES`, `SIDE_TOKENS`) and teaser articles. A replacement needs
+`MAIN_TEXT_MIN_GAIN` (2) times more text, or only more text when the old one is a menu line or lies outside `<main>`. Link text
+does not count for Readability results, so a menu never wins,
 and reader comments are never a candidate; a block named like a discussion that holds the main text is the article and stays
 (VBM-984). Nothing better, or an error in the checks: the Readability text stays. The full
-page text is never returned as the main text. An appeal inside the article element under an unknown name is not found.
+page text is never returned as the main text. An appeal inside the article element under an unknown name is not found, and one
+outside it stays when it is longer than the article; a main text that is only a part of a long article is kept.
 It runs in a thread (`asyncio.to_thread`), because one page may need up to 3 Readability runs.
 
 The reply also reports what the site answered (VBM-984): `statusCode` and `challengeHeader` (`"name: value"` of
