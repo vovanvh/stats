@@ -371,3 +371,39 @@ def test_new_type_day_counts_like_dictation_day(client, offset, activity_type):
     assert new_summary == dictation_summary
     assert new_summary["activeToday"] is True
     assert new_summary["currentStreak"] == 1
+
+
+TASK_CASES = [
+    ([("sr-answer", CORRECT, 9)], 0),
+    ([("sr-answer", CORRECT, 7), ("sr-answer", WRONG, 3)], 1),
+    ([("sr-answer", CORRECT, 30)], 3),
+    ([("sr-answer", CORRECT, 5), ("read-aloud", NOT_GRADED, 5)], 1),
+    ([("chat-exchange", NOT_GRADED, 3), ("chat-hint-exchange", NOT_GRADED, 2)], 1),
+    ([("grammar-exercise", CORRECT, 6), ("grammar-exercise", WRONG, 4)], 1),
+    ([("grammar-exercise", NOT_GRADED, 1)], 1),
+    ([("quiz", CORRECT, 1), ("dictation", NOT_GRADED, 1), ("letter-writing", CORRECT, 1)], 3),
+    ([("a-type-added-later", NOT_GRADED, 1)], 1),
+]
+
+
+@pytest.mark.parametrize("offset, groups, tasks", [(i, *case) for i, case in enumerate(TASK_CASES)])
+def test_small_actions_count_in_batches(client, offset, groups, tasks):
+    user = 300 + offset
+    # The same rows on two local days; the first one starts at 00:30 local, the previous UTC day
+    for ts in (utc("2026-11-10 23:30"), utc("2026-11-12 12:00")):
+        data = [[user, LANG, kind, 0, ts, result] for kind, result, rows in groups for _ in range(rows)]
+        client.insert(LEARNING_ACTIVITY_TABLE, data, ACTIVITY_COLUMNS)
+        add_minutes(client, user, [(LANG, ts + i * SECONDS_PER_MINUTE) for i in range(DEFAULT_DAILY_GOAL_MINUTES)])
+
+    summary = build_summary(client, user, LANG, BERLIN, "monday", utc("2026-11-12 18:00"))
+
+    # Today and the past day follow the same count
+    marked = tasks >= MIN_DAILY_ACTIONS
+    assert summary["actionsToday"] == tasks
+    assert summary["activeToday"] is marked
+    assert active_dates(summary) == (["2026-11-11", "2026-11-12"] if marked else [])
+    assert summary["currentStreak"] == (2 if marked else 0)
+    # Accuracy is still counted per row
+    graded = [(result, rows) for _, result, rows in groups if result != NOT_GRADED]
+    total = sum(rows for _, rows in graded)
+    assert summary["accuracy"] == (sum(rows for result, rows in graded if result == CORRECT) / total if total else None)

@@ -315,9 +315,11 @@ POST /stats/activity-summary
 
 **Request Body**:
 ```json
-{ "externalId": 42, "languageId": 1, "timeZone": "Europe/Berlin", "weekStart": "monday" }
+{ "externalId": 42, "languageId": 1, "timeZone": "Europe/Berlin", "weekStart": "monday",
+  "dailyGoals": [{ "fromDate": "2026-03-01", "minutes": 20 }] }
 ```
-`weekStart` is `monday` (default) or `sunday`; any other value is a 422.
+`weekStart` is `monday` (default) or `sunday`; any other value is a 422. `dailyGoals` is the goal history in any order;
+without it every day uses 10 minutes.
 
 **Response**:
 ```json
@@ -326,6 +328,9 @@ POST /stats/activity-summary
   "activeToday": true,
   "last7Days": [{ "date": "2026-03-24", "active": false, "minutes": 0 }],
   "minutesToday": 12,
+  "goalMinutes": 20,
+  "actionsToday": 2,
+  "actionsGoal": 3,
   "minutesThisWeek": 40,
   "accuracy": 0.75,
   "timeZone": "Europe/Berlin"
@@ -336,15 +341,17 @@ POST /stats/activity-summary
 **Logic** (`app/services/activity_summary.py`):
 1. `timeZone` is checked against `system.time_zones` (cached per process); unknown → `UTC`
 2. ClickHouse computes local today, the week start (`toStartOfWeek`) and the local-midnight lower bounds
-3. `learningActivity` is grouped by `toDate(ts, tz)`; a day is active with at least 3 rows for
-   (externalId, languageId) and that day's practice goal reached (VBM-908)
+3. `learningActivity` of (externalId, languageId) is grouped by `toDate(ts, tz)`, type and result; a day is active with
+   at least 3 tasks and that day's practice goal reached (VBM-908). 10 rows of `sr-answer`, `read-aloud` or checked
+   `grammar-exercise` answers, or 5 of `chat-exchange` / `chat-hint-exchange`, make one task; every other row is one task.
+   Parts add up and the day's total (`actionsToday`) is rounded down, on every day that is read (VBM-998)
 4. `appUsageMinute` is grouped by `toDate(minuteTs, tz)` with `uniqExact(minuteTs)`, so duplicate minutes count once
    (the table key includes `languageId`, so merges never collapse minutes across languages)
 5. Streak = consecutive active days ending today or yesterday, capped at `STREAK_LOOKBACK_DAYS` (365)
 6. `accuracy` = `correct / graded` over the current week (`result = 1` / `result >= 0`), `null` when nothing is graded
 
 **Errors**:
-- `422` — missing field or invalid `weekStart`
+- `422` — missing field, invalid `weekStart` or invalid goal
 - `500` — a ClickHouse read failed; body `{"detail": "ClickHouse activity summary failed: <reason>"}`
 
 ##### 3b. ClickHouse Schema (`ddl/`)

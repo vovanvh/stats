@@ -84,11 +84,15 @@ to prove it is idempotent) and drops the database afterwards; the upgrade case d
 ### `tests/test_activity_summary.py` — activity summary (stubbed client)
 - `compute_streak`: ends today, ends yesterday, 0 when neither is active, stops at a gap, capped at `STREAK_LOOKBACK_DAYS`.
 - `goal_for_day`: the newest goal already started; the default before the first goal and without goals.
-- The rule: 10 minutes + 3 actions mark a day at the default goal; 10 + 2, 9 + 3, actions only and minutes only do not.
+- The rule: 10 minutes + 3 tasks mark a day at the default goal; 10 + 2, 9 + 3, actions only and minutes only do not.
 - A raised goal keeps earlier days marked; a lowered goal does not mark them; of two goals on one day the last wins, in any order.
 - The streak stays alive from yesterday while today is not marked yet.
 - `goalMinutes`, `actionsToday` and `actionsGoal` of today; zero actions without activity.
 - Actions and minutes are both read from the lookback bound.
+- Tasks in batches: 9 / 10 / 19 / 30 words, words + Read aloud phrases, chat messages with and without a hint, checked grammar answers, an ungraded grammar row, one quiz / dictation / letter, an unknown type, tenths + a fifth.
+- Ten tenths of mixed types are exactly one task in every order, nine are none; each batch size divides `UNITS_PER_TASK`.
+- `actionsToday`, day dots, `activeToday` and the streak use the same count, also on a past day.
+- `accuracy` counts rows, not tasks.
 - `accuracy` is null without graded answers and counts only the current week.
 - `last7Days` has `WEEK_LENGTH_DAYS` entries, oldest first, with per-day `active` / `minutes`.
 - `minutesThisWeek` follows `weekStart` (monday vs sunday).
@@ -127,4 +131,5 @@ to prove it is idempotent) and drops the database afterwards; the upgrade case d
 - A `learningActivity` row with `materialLevel`, `learnerLevel` and `score` reads them back unchanged, next to `result`.
 - A row without them reads `''`, `''`, `NULL`.
 - Rows inserted before the `ALTER` files `005` and `006` (database `stats_test_upgrade`, dropped afterwards) read `''`, `''`, `NULL` (levels, score) and `''`, `''` (app, section) once `ddl/` is applied.
-- A day whose actions are `quiz`, `mistake-practice` or `grammar-exercise` rows gives the same summary as a day of `dictation` rows.
+- A day whose actions are `quiz`, `mistake-practice` or ungraded `grammar-exercise` rows gives the same summary as a day of `dictation` rows.
+- Batches on real rows: the same rows today and at 00:30 local on a past day give the same tasks, marks and streak; accuracy stays per row.
