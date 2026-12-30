@@ -4,7 +4,7 @@ from fastapi import APIRouter, HTTPException, Query
 import asyncio
 import time
 import base64
-from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeout
+from playwright.async_api import async_playwright, Page, Response, TimeoutError as PlaywrightTimeout
 from playwright_stealth import Stealth
 from lxml import html as lxml_html
 from app.proxy import get_playwright_proxy, rotate_session
@@ -20,6 +20,9 @@ _MAX_SCRAPE_ATTEMPTS = 3
 
 # After the DOM is parsed, wait this long (ms) for a full "load" before proceeding with the DOM as-is
 _LOAD_STATE_BUDGET_MS = 10000
+
+# Response headers a site protection sets on its check page (Cloudflare, AWS WAF); my-nest-voc decides what they mean
+_CHALLENGE_HEADERS = ("cf-mitigated", "x-amzn-waf-action")
 
 
 class ScrapeMetadata(BaseModel):
@@ -45,6 +48,37 @@ class ScrapeResponse(BaseModel):
     metadata: ScrapeMetadata
     screenshot: Optional[str] = None
     timing: ScrapeTiming
+    # HTTP status the site answered the page itself with; null when unknown (VBM-984)
+    statusCode: Optional[int] = None
+    # "name: value" of the site protection header of that answer, for example "cf-mitigated: challenge"
+    challengeHeader: Optional[str] = None
+
+
+class MainDocumentAnswer:
+    """
+    What the site answered for the page itself: the last document response of the main frame.
+    The last one counts, because a redirect or a check page may be followed by the real page.
+    """
+
+    def __init__(self, page: Page):
+        self.status_code: Optional[int] = None
+        self.challenge_header: Optional[str] = None
+        self._page = page
+        page.on("response", self._record)
+
+    def _record(self, response: Response) -> None:
+        """Keeps the status and the challenge header of a main-frame document; never breaks the scrape."""
+        try:
+            # Sub-resources and documents of iframes say nothing about the page itself
+            if not response.request.is_navigation_request() or response.frame != self._page.main_frame:
+                return
+
+            self.status_code = response.status
+            self.challenge_header = next(
+                (f"{name}: {response.headers[name]}" for name in _CHALLENGE_HEADERS if name in response.headers), None
+            )
+        except Exception as e:
+            print(f"[SCRAPE] Error reading a document response: {e}")
 
 
 def extract_metadata_from_html(html_content: str) -> ScrapeMetadata:
@@ -116,6 +150,9 @@ async def _perform_scrape_attempt(
         # Patch automation signals (navigator.webdriver, plugins, UA data, etc.)
         await Stealth().apply_stealth_async(page)
 
+        # Listens before the navigation, so the first answer is not missed
+        answer = MainDocumentAnswer(page)
+
         print(f"[SCRAPE] Navigating to {url}")
         # Commit on domcontentloaded (fires reliably even when a sub-resource hangs and "load" never does)
         await page.goto(url, wait_until="domcontentloaded", timeout=timeout)
@@ -150,7 +187,8 @@ async def _perform_scrape_attempt(
         """)
 
         metadata = extract_metadata_from_html(html_content)
-        main_content = extract_main_content(html_content)
+        # Up to 3 Readability runs: in a thread, so a large page does not block the other requests
+        main_content = await asyncio.to_thread(extract_main_content, html_content)
 
         screenshot_base64 = None
         if screenshot:
@@ -169,7 +207,9 @@ async def _perform_scrape_attempt(
             mainContent=main_content,
             metadata=metadata,
             screenshot=screenshot_base64,
-            timing=ScrapeTiming(total_ms=total_ms)
+            timing=ScrapeTiming(total_ms=total_ms),
+            statusCode=answer.status_code,
+            challengeHeader=answer.challenge_header,
         )
     finally:
         # Always tear down this attempt's browser stack before retrying or returning

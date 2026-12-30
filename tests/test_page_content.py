@@ -1,4 +1,5 @@
 """Unit tests for the main text of a scraped page: saved pages from tests/fixtures/scrape, no network."""
+import re
 from pathlib import Path
 
 import pytest
@@ -104,6 +105,27 @@ def test_comments_named_as_articles_never_replace_a_short_post():
     html = load("short_article_with_comments.html").replace('<div class="post">', '<div class="post paywall">')
 
     assert "The town library opens at noon this Friday" in extract_main_content(html)
+
+
+def test_comment_thread_marked_as_an_article_never_replaces_a_short_post():
+    # The thread is the only part the page marks as an article, so only the comments rule keeps it out
+    html = re.sub(r"</?(article|li)\b[^>]*>", "", load("short_article_with_comments.html"))
+    html = html.replace('<ol class="comment-list">', '<article class="comment-list">').replace("</ol>", "</article>")
+
+    text = extract_main_content(html)
+    assert "The town library opens at noon this Friday" in text
+    assert "Reader 1 writes" not in text
+
+
+@pytest.mark.parametrize("block", ['class="post with-comments"', 'id="comment-policy"'])
+def test_short_article_named_like_comments_is_not_replaced_by_a_longer_teaser(block):
+    teaser_text = "Another story of this site tells at length how the old bridge was built, and who paid for it. " * 12
+    html = load("short_article.html").replace("<article", f"<article {block}", 1)
+    html = html.replace("</article>", f'</article><article class="teaser"><span>{teaser_text}</span></article>', 1)
+
+    text = extract_main_content(html)
+    assert "The town library opens at noon this Friday" in text
+    assert "how the old bridge was built" not in text
 
 
 def test_page_wrapper_named_after_its_banner_is_not_removed(clean_article_text):

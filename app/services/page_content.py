@@ -71,8 +71,10 @@ def _find_better_text(html_content: str, main_text: str) -> Optional[str]:
     if len(_squash(main_text)) >= MAIN_TEXT_MIN_SHARE * len(_visible_text(tree)):
         return None
 
-    # A discussion is often longer than a short article, so it is never a candidate
-    _drop_blocks(tree, _is_comment_block)
+    # A discussion is often longer than a short article, so it is never a candidate; a block that holds the main text
+    # is the article itself, only named like a discussion
+    line = _longest_line(main_text)
+    _drop_blocks(tree, lambda block: _is_comment_block(block) and not (line and line in _visible_text(block)))
     return _text_without_notices(tree, main_text) or _text_of_main_region(tree, main_text)
 
 
